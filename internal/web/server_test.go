@@ -863,3 +863,69 @@ func TestShellHasSidebarAndNoSquircleBadges(t *testing.T) {
 		t.Error("/ still contains pbadge")
 	}
 }
+
+func TestDashboardFlatWorkspaceStructure(t *testing.T) {
+	t.Run("empty state", func(t *testing.T) {
+		e := newEnv(t, Config{AdminPassword: "correct horse"})
+		c := e.login("admin", "correct horse", "10.0.0.1")
+		body := e.do("GET", "/", "10.0.0.1", c, nil).Body.String()
+		for _, want := range []string{"No accounts yet", "Add your first account", `class="empty-band"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("empty / missing %q", want)
+			}
+		}
+	})
+
+	t.Run("all hidden state", func(t *testing.T) {
+		e := newEnv(t, Config{AdminPassword: "correct horse"})
+		sub, api, push := e.seed()
+		u, err := e.st.GetUserByName("admin")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.SetPrefs(u.ID, store.Prefs{Hidden: []int64{sub, api, push}}); err != nil {
+			t.Fatal(err)
+		}
+		c := e.login("admin", "correct horse", "10.0.0.1")
+		body := e.do("GET", "/", "10.0.0.1", c, nil).Body.String()
+		for _, want := range []string{"All accounts are hidden", "Choose accounts to show", `class="empty-band"`} {
+			if !strings.Contains(body, want) {
+				t.Errorf("hidden / missing %q", want)
+			}
+		}
+	})
+
+	t.Run("seeded flat hairline overview", func(t *testing.T) {
+		e := newEnv(t, Config{AdminPassword: "correct horse"})
+		e.seed()
+		c := e.login("admin", "correct horse", "10.0.0.1")
+		body := e.do("GET", "/", "10.0.0.1", c, nil).Body.String()
+		for _, want := range []string{
+			`<h1>Overview</h1>`,
+			`class="tabs"`,
+			`class="seg"`,
+			`Refresh all`,
+			`class="kpi-strip"`,
+			`Spend · 30 days`,
+			`Tokens · 30 days`,
+			`Closest to a limit`,
+			`class="share-bar"`,
+			`Share of spend · 30 days`,
+			`class="sub-row"`,
+			`class="win-line"`,
+			`class="data-table"`,
+			`class="spark spark-api"`,
+			`token expired`,
+			`At this pace`,
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("seeded / missing %q", want)
+			}
+		}
+		for _, forbid := range []string{`class="cards"`, `class="card"`, `class="tile"`, `pbadge`} {
+			if strings.Contains(body, forbid) {
+				t.Errorf("seeded / still contains legacy %q", forbid)
+			}
+		}
+	})
+}

@@ -1,122 +1,150 @@
 {{define "content"}}
+<div class="bar">
+  <div class="bar-left">
+    <h1>Overview</h1>
+    {{if .Total}}
+    <nav class="tabs" aria-label="Show">{{range .Filters}}<a href="{{.URL}}"{{if .Active}} aria-current="true"{{end}}>{{.Label}}</a>{{end}}</nav>
+    {{end}}
+  </div>
+  {{if or .Total .CanEdit}}
+  <div class="bar-right">
+    {{if .Total}}<div role="group" aria-label="Range">{{template "seg" .Ranges}}</div>{{end}}
+    {{if .CanEdit}}
+    <form method="post" action="/accounts/refresh"><button class="btn">{{template "icon-refresh"}}<span>Refresh all</span></button></form>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+
 {{if not .Total}}
-<div class="empty">
+<div class="empty-band">
   {{if .Hidden}}
-  <h1>All accounts are hidden</h1>
+  <h2>All accounts are hidden</h2>
   <p class="muted">You've hidden every account from your dashboard.</p>
   <a class="btn btn-primary" href="/settings#dashboard">Choose accounts to show</a>
   {{else}}
-  <h1>No accounts yet</h1>
+  <h2>No accounts yet</h2>
   <p class="muted">Connect a subscription, an API key, or a local tool like OpenCode to start tracking.</p>
   {{if .CanEdit}}<a class="btn btn-primary" href="/accounts/new">{{template "icon-plus"}}Add your first account</a>{{end}}
   {{end}}
 </div>
 {{else}}
-<div class="page-head">
-  <div>
-    <h1>Overview</h1>
-    <p class="muted">{{.Total}} {{if eq .Total 1}}account{{else}}accounts{{end}}{{if .Hidden}} shown, {{.Hidden}} hidden{{end}} · refreshed {{ago .LastPoll}}</p>
+<section class="kpi-strip" aria-label="Summary">
+  <div class="kpi">
+    <div class="kpi-label">Spend · {{.RangeLabel}}</div>
+    <div class="kpi-value">{{money .Spend}}</div>
+    <div class="kpi-sub">{{.SpendAccounts}} {{if eq .SpendAccounts 1}}account{{else}}accounts{{end}}{{if gt .SpendToday 0.0}} · {{money .SpendToday}} today{{end}}</div>
   </div>
-  <div class="controls">
-    <div role="group" aria-label="Show">{{template "seg" .Filters}}</div>
-    <div role="group" aria-label="Range">{{template "seg" .Ranges}}</div>
+  <div class="kpi">
+    <div class="kpi-label">Tokens · {{.RangeLabel}}</div>
+    <div class="kpi-value">{{tokens .Tokens}}</div>
+    <div class="kpi-sub">API and local sessions</div>
   </div>
-</div>
-
-<div class="tiles">
-  <div class="tile">
-    <div class="tile-label">Pay-as-you-go spend · {{.RangeLabel}}</div>
-    <div class="tile-value">{{money .Spend}}</div>
-    <div class="tile-sub">across {{.SpendAccounts}} {{if eq .SpendAccounts 1}}account{{else}}accounts{{end}}</div>
-  </div>
-  <div class="tile">
-    <div class="tile-label">Closest to a limit</div>
+  <div class="kpi">
+    <div class="kpi-label">Closest to a limit</div>
     {{with .Closest}}
-    <div class="tile-value lvl-{{.Level}}">{{pct .Pct}}</div>
-    <div class="tile-sub">{{.Account}} · {{.Window}}{{if .Reset}}, resets {{.Reset}}{{end}}</div>
+    <div class="kpi-value lvl-{{.Level}}">{{pct .Pct}}</div>
+    <div class="kpi-sub">{{.Account}} · {{.Window}}{{if .Reset}}, resets {{.Reset}}{{end}}</div>
     {{else}}
-    <div class="tile-value">–</div>
-    <div class="tile-sub">no limits tracked</div>
+    <div class="kpi-value">–</div>
+    <div class="kpi-sub">no limits tracked</div>
     {{end}}
   </div>
-  <div class="tile">
-    <div class="tile-label">Tokens · {{.RangeLabel}}</div>
-    <div class="tile-value">{{tokens .Tokens}}</div>
-    <div class="tile-sub">API and local sessions</div>
+</section>
+
+{{if and .ShowAPI .SpendShares}}
+<section class="share-band" aria-label="Share of spend">
+  <div class="kpi-label">Share of spend · {{.RangeLabel}}</div>
+  <div class="share-bar">
+    {{range .SpendShares}}<a href="/accounts/{{.ID}}" class="share-seg seg-{{.Color}}" style="{{.Width}}" title="{{.Name}}: {{pct .Percent}} ({{money .Cost}})" aria-label="{{.Name}} {{pct .Percent}}"></a>{{end}}
   </div>
-  <div class="tile">
-    <div class="tile-label">Accounts</div>
-    <div class="tile-value">{{.Total}}</div>
-    {{if .Attention}}<div class="tile-sub attn"><span class="dot dot-crit" aria-hidden="true"></span>{{.Attention}} {{if eq .Attention 1}}needs{{else}}need{{end}} attention</div>
-    {{else}}<div class="tile-sub"><span class="dot dot-ok" aria-hidden="true"></span>all working</div>{{end}}
+  <div class="share-legend">
+    {{range .SpendShares}}
+    <span class="share-item">
+      <span class="sw-sq seg-{{.Color}}" aria-hidden="true"></span>
+      <a href="/accounts/{{.ID}}">{{.Name}}</a>
+      <span class="muted">{{pct .Percent}} · {{money .Cost}}</span>
+    </span>
+    {{end}}
   </div>
-</div>
+</section>
+{{end}}
 
 <div class="sections{{if .APIFirst}} api-first{{end}}">
 {{if and .ShowSubs .Subs}}
-<section class="sec-subs" aria-labelledby="subs-h">
-  <div class="sec-head"><h2 id="subs-h">Subscription limits</h2><span class="muted">Rate-limit windows, checked {{.Interval}}</span></div>
-  <div class="cards">
-  {{range .Subs}}
-    <article class="card">
-      {{template "card-head" .}}
-      {{template "error-note" .LastError}}
-      {{range .Quotas}}{{template "quota" .}}{{else}}<p class="muted">No limit data yet.</p>{{end}}
-      {{if .Spark}}<div class="spark-row"><span>{{.SparkLabel}}</span>{{.Spark}}</div>{{end}}
-      {{template "card-foot" .}}
-    </article>
-  {{end}}
+<section class="band sec-subs" aria-labelledby="subs-h">
+  <div class="band-head">
+    <h2 id="subs-h">Subscription limits</h2>
+    <span class="muted small">Checked {{.Interval}}</span>
   </div>
+  {{range .Subs}}
+  <article class="sub-row">
+    <div class="sub-id">
+      <div class="sub-title">
+        <a class="acct-link" href="/accounts/{{.ID}}">{{.Name}}</a>
+        {{if .Plan}}<span class="tag">{{.Plan}}</span>{{end}}
+      </div>
+      <div class="cell-sub">{{.ProviderLabel}} · {{ago .LastPoll}}</div>
+      {{if .LastError}}<div class="err-inline">{{.LastError}}</div>{{end}}
+    </div>
+    <div class="win-list">
+      {{range .Quotas}}
+      <div class="win-line">
+        <span class="win-name">{{.Label}}</span>
+        <span class="win-meta">{{if .ResetsIn}}resets {{.ResetsIn}}{{end}}{{if .Detail}}{{if .ResetsIn}} · {{end}}{{.Detail}}{{end}}{{if .Forecast}}{{if or .ResetsIn .Detail}} · {{end}}<span class="lvl-{{.FcLevel}}">{{.Forecast}}</span>{{end}}</span>
+        <span class="win-pct lvl-{{.Level}}">{{pct .UsedPercent}}</span>
+        <div class="meter"><span class="fill-{{.Level}}" style="{{.Fill}}"></span></div>
+      </div>
+      {{else}}<p class="muted small">No limit data yet.</p>{{end}}
+    </div>
+    <div class="sub-spark">
+      {{if .Spark}}{{.Spark}}<div class="spark-cap">{{.SparkShort}}</div>{{end}}
+    </div>
+  </article>
+  {{end}}
 </section>
 {{end}}
 
 {{if and .ShowAPI .API}}
-<section class="sec-api" aria-labelledby="api-h">
-  <div class="sec-head"><h2 id="api-h">Pay-as-you-go spend</h2><span class="muted">Daily cost and tokens, UTC days</span></div>
-  <div class="cards">
-  {{range .API}}
-    <article class="card">
-      {{template "card-head" .}}
-      {{template "error-note" .LastError}}
-      <div class="stats3">
-        {{if .AnyCost}}
-        <div><div class="stat-label">Today</div><div class="stat">{{money .CostToday}}</div></div>
-        <div><div class="stat-label">{{.RangeDays}} days</div><div class="stat">{{money .CostRange}}</div></div>
-        {{end}}
-        {{if .Balance}}<div><div class="stat-label">Balance</div><div class="stat">{{money (deref .Balance)}}</div></div>
-        {{else}}<div><div class="stat-label">Tokens</div><div class="stat">{{tokens .TokensRange}}</div></div>{{end}}
-      </div>
-      <div>
-        <div class="bars{{if gt .RangeDays 30}} dense{{end}}" role="img" aria-label="Daily {{if .AnyCost}}spend{{else}}tokens{{end}}, last {{.RangeDays}} days">
-          {{range .Bars}}<span class="{{.Class}}" style="{{.Style}}" title="{{.Title}}"></span>{{end}}
-        </div>
-        <div class="axis"><span>{{.RangeDays}} days ago</span><span>Today</span></div>
-      </div>
-      {{range .Quotas}}{{template "quota" .}}{{end}}
-      {{with .Forecast}}{{if .Summary}}<div class="fc-note">{{template "icon-trend"}}<span>{{.Summary}}</span></div>{{end}}{{end}}
-      {{template "card-foot" .}}
-    </article>
-  {{end}}
+<section class="band sec-api" aria-labelledby="api-h">
+  <div class="band-head">
+    <h2 id="api-h">Pay-as-you-go</h2>
+    <span class="muted small">Daily spend and tokens, UTC days</span>
+  </div>
+  {{$days := (index .API 0).RangeDays}}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th scope="col">Account</th>
+          <th scope="col">Today</th>
+          <th scope="col">{{.RangeLabel}}</th>
+          <th scope="col">Tokens</th>
+          <th scope="col">Balance / Limit</th>
+          <th scope="col">{{$days}}-day activity</th>
+          <th scope="col">Updated</th>
+        </tr>
+      </thead>
+      <tbody>
+      {{range .API}}
+        <tr>
+          <td>
+            <a class="acct-link" href="/accounts/{{.ID}}">{{.Name}}</a>
+            <div class="cell-sub">{{.ProviderLabel}}{{if .LastError}} · <span class="lvl-crit">{{.LastError}}</span>{{else if .Forecast}}{{if .Forecast.Summary}} · {{.Forecast.Summary}}{{end}}{{end}}</div>
+          </td>
+          <td>{{if .AnyCost}}{{money .CostToday}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{if .AnyCost}}{{money .CostRange}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{tokens .TokensRange}}</td>
+          <td>{{if .Balance}}{{money (deref .Balance)}}{{if .Quotas}} · {{pct (index .Quotas 0).UsedPercent}}{{end}}{{else if .Quotas}}{{pct (index .Quotas 0).UsedPercent}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{if .ActivitySpark}}{{.ActivitySpark}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{if .LastError}}<span class="lvl-crit">Error</span>{{else}}<span class="muted">{{ago .LastPoll}}</span>{{end}}</td>
+        </tr>
+      {{end}}
+      </tbody>
+    </table>
   </div>
 </section>
 {{end}}
 </div>
 {{end}}
-{{end}}
-
-{{define "card-head"}}
-<div class="card-head">
-  <div class="card-title">
-    <a href="/accounts/{{.ID}}">{{.Name}}</a>
-    <div class="muted small">{{.ProviderLabel}}</div>
-  </div>
-  {{if .Plan}}<span class="pill">{{.Plan}}</span>{{end}}
-</div>
-{{end}}
-
-{{define "card-foot"}}
-<div class="card-foot">
-  <span class="dot {{if .LastError}}dot-crit{{else}}dot-ok{{end}}" aria-hidden="true"></span>
-  {{if .IsPush}}Last push{{else}}Updated{{end}} {{ago .LastPoll}}
-</div>
 {{end}}
