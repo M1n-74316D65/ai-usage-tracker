@@ -76,6 +76,11 @@ type Server struct {
 var pageNames = []string{"dashboard", "accounts", "new", "oauth", "account", "push", "device", "settings", "login"}
 
 func New(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poller, cfg Config) (http.Handler, error) {
+	_, h, err := newServer(ctx, st, box, pl, cfg)
+	return h, err
+}
+
+func newServer(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poller, cfg Config) (*Server, http.Handler, error) {
 	s := &Server{ctx: ctx, st: st, box: box, pl: pl, pages: map[string]*template.Template{}, pending: map[string]pending{},
 		publicURL: strings.TrimRight(os.Getenv("TRACKER_PUBLIC_URL"), "/"), trustProxy: cfg.TrustProxy,
 		proxyHeader: strings.TrimSpace(cfg.ProxyHeader), museToken: strings.TrimSpace(cfg.MuseToken), lim: newLimiter()}
@@ -84,23 +89,23 @@ func New(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poll
 	}
 	set, err := st.GetSettings()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.set.Store(&set)
 	if err := s.bootstrap(cfg.AdminUser, cfg.AdminPassword); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, page := range pageNames {
 		t, err := template.New("").Funcs(funcs).ParseFS(assets, "templates/base.html", "templates/parts.html", "templates/"+page+".html")
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", page, err)
+			return nil, nil, fmt.Errorf("parse %s: %w", page, err)
 		}
 		s.pages[page] = t
 	}
 
 	static, err := fs.Sub(assets, "static")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	css := themeCSS()
 	admin := s.adminOnly
@@ -114,7 +119,7 @@ func New(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poll
 	})
 	icon, err := fs.ReadFile(static, "favicon-32.png")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	mux.HandleFunc("GET /favicon.ico", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png") // every browser accepts a PNG here
@@ -161,7 +166,7 @@ func New(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poll
 	mux.HandleFunc("POST /api/usage/muse", s.museIngest)
 
 	go s.pruneSessions(ctx)
-	return s.securityHeaders(http.NewCrossOriginProtection().Handler(s.authenticate(mux))), nil
+	return s, s.securityHeaders(http.NewCrossOriginProtection().Handler(s.authenticate(mux))), nil
 }
 
 func (s *Server) settings() store.Settings { return *s.set.Load() }
@@ -676,14 +681,7 @@ func (s *Server) oauthStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pa := providers.NewPendingAuth()
-	s.mu.Lock()
-	for k, v := range s.pending {
-		if time.Since(v.Created) > 30*time.Minute {
-			delete(s.pending, k)
-		}
-	}
-	s.pending[pa.State] = pending{PendingAuth: pa, Provider: prov.ID(), Name: r.FormValue("name"), Created: time.Now()}
-	s.mu.Unlock()
+	s.addPending(pending{PendingAuth: pa, Provider: prov.ID(), Name: r.FormValue("name"), Created: time.Now()})
 
 	s.render(w, r, "oauth", "Connect "+prov.Label(), "accounts", oauthPage{PendingID: pa.State, Label: prov.Label(), AuthURL: op.AuthURL(pa), Instructions: op.Instructions()})
 }
@@ -693,12 +691,16 @@ func (s *Server) oauthFinish(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	p, ok := s.pending[pid]
 	s.mu.Unlock()
-	if !ok {
+	if !ok || p.Device != nil || time.Since(p.Created) > 30*time.Minute {
 		s.newAccountError(w, r, "That login attempt expired. Please start again.")
 		return
 	}
-	prov, _ := providers.Get(p.Provider)
-	op := prov.(providers.OAuthProvider)
+	prov, ok := providers.Get(p.Provider)
+	op, isOAuth := prov.(providers.OAuthProvider)
+	if !ok || !isOAuth {
+		s.newAccountError(w, r, "Unknown subscription provider.")
+		return
+	}
 
 	c, err := op.Exchange(r.Context(), r.FormValue("code"), p.PendingAuth)
 	if err != nil {

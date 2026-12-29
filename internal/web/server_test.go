@@ -15,6 +15,7 @@ import (
 
 	"github.com/Dukko/ai-usage-tracker/internal/core"
 	"github.com/Dukko/ai-usage-tracker/internal/poller"
+	"github.com/Dukko/ai-usage-tracker/internal/providers"
 	"github.com/Dukko/ai-usage-tracker/internal/secrets"
 	"github.com/Dukko/ai-usage-tracker/internal/store"
 )
@@ -22,6 +23,7 @@ import (
 type env struct {
 	t  *testing.T
 	st *store.Store
+	s  *Server
 	h  http.Handler
 }
 
@@ -37,11 +39,11 @@ func newEnv(t *testing.T, cfg Config) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := New(t.Context(), st, box, poller.New(st, box, 10*time.Minute), cfg)
+	s, h, err := newServer(t.Context(), st, box, poller.New(st, box, 10*time.Minute), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &env{t: t, st: st, h: h}
+	return &env{t: t, st: st, s: s, h: h}
 }
 
 // do sends a request as if from the given IP, with an optional session cookie.
@@ -621,5 +623,51 @@ func TestIngestEndpoint(t *testing.T) {
 	d := days[0]
 	if d.Input != 150 || d.Output != 30 || d.Requests != 3 || d.USD != 1.5 {
 		t.Fatalf("aggregated day total = %+v, want input=150 output=30 requests=3 usd=1.5", d)
+	}
+}
+
+func TestOAuthFinishRejectsDevicePendingAndExpired(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	admin := e.login("admin", "correct horse", "10.0.0.1")
+
+	now := time.Now()
+	e.s.addPending(pending{
+		PendingAuth: providers.PendingAuth{State: "dev-pending"},
+		Provider:    "opencode-console",
+		Name:        "OpenCode",
+		Created:     now,
+		Device:      &providers.DeviceStart{DeviceCode: "dc", UserCode: "UC", VerifyURL: "https://example.com", ExpiresIn: 600, Interval: 5},
+	})
+	e.s.mu.Lock()
+	e.s.pending["expired-oauth"] = pending{
+		PendingAuth: providers.PendingAuth{State: "expired-oauth", Verifier: "v"},
+		Provider:    "claude-sub",
+		Name:        "Claude",
+		Created:     now.Add(-31 * time.Minute),
+	}
+	e.s.pending["non-oauth"] = pending{
+		PendingAuth: providers.PendingAuth{State: "non-oauth", Verifier: "v"},
+		Provider:    "openrouter",
+		Name:        "OpenRouter",
+		Created:     now,
+	}
+	e.s.mu.Unlock()
+
+	for _, tc := range []struct {
+		name, pid, wantMsg string
+	}{
+		{"device pending", "dev-pending", "That login attempt expired"},
+		{"expired oauth", "expired-oauth", "That login attempt expired"},
+		{"non-oauth provider", "non-oauth", "Unknown subscription provider"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := e.do("POST", "/oauth/finish", "10.0.0.1", admin, url.Values{"pending": {tc.pid}, "code": {"fake"}})
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", w.Code)
+			}
+			if !strings.Contains(w.Body.String(), tc.wantMsg) {
+				t.Fatalf("body missing %q", tc.wantMsg)
+			}
+		})
 	}
 }
