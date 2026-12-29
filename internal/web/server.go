@@ -46,20 +46,23 @@ type pending struct {
 type Config struct {
 	AdminUser     string // username for the admin created from AdminPassword
 	AdminPassword string // TRACKER_PASSWORD: creates the first admin if there are no users
-	TrustProxy    bool   // trust CF-Connecting-IP / X-Forwarded-* headers
+	TrustProxy    bool   // trust configured proxy header / X-Forwarded-* headers
+	ProxyHeader   string // TRACKER_PROXY_HEADER: optional single-IP header (e.g. CF-Connecting-IP); defaults to rightmost X-Forwarded-For hop
 	MuseToken     string // MUSE_INGEST_TOKEN: bearer token for POST /api/usage/muse
 }
 
 type Server struct {
-	st         *store.Store
-	box        *secrets.Box
-	pl         *poller.Poller
-	publicURL  string
-	trustProxy bool
-	museToken  string
-	pages      map[string]*template.Template
-	lim        *limiter
-	set        atomic.Pointer[store.Settings]
+	ctx         context.Context
+	st          *store.Store
+	box         *secrets.Box
+	pl          *poller.Poller
+	publicURL   string
+	trustProxy  bool
+	proxyHeader string
+	museToken   string
+	pages       map[string]*template.Template
+	lim         *limiter
+	set         atomic.Pointer[store.Settings]
 
 	setupMu   sync.Mutex
 	setupCode string
@@ -70,10 +73,10 @@ type Server struct {
 
 var pageNames = []string{"dashboard", "accounts", "new", "oauth", "account", "push", "device", "settings", "login"}
 
-func New(st *store.Store, box *secrets.Box, pl *poller.Poller, cfg Config) (http.Handler, error) {
-	s := &Server{st: st, box: box, pl: pl, pages: map[string]*template.Template{}, pending: map[string]pending{},
+func New(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poller, cfg Config) (http.Handler, error) {
+	s := &Server{ctx: ctx, st: st, box: box, pl: pl, pages: map[string]*template.Template{}, pending: map[string]pending{},
 		publicURL: strings.TrimRight(os.Getenv("TRACKER_PUBLIC_URL"), "/"), trustProxy: cfg.TrustProxy,
-		museToken: strings.TrimSpace(cfg.MuseToken), lim: newLimiter()}
+		proxyHeader: strings.TrimSpace(cfg.ProxyHeader), museToken: strings.TrimSpace(cfg.MuseToken), lim: newLimiter()}
 	if s.museToken == "" {
 		slog.Warn("MUSE_INGEST_TOKEN is not set: POST /api/usage/muse will reject pushes")
 	}
@@ -155,21 +158,28 @@ func New(st *store.Store, box *secrets.Box, pl *poller.Poller, cfg Config) (http
 	mux.HandleFunc("POST /api/ingest", s.ingest)
 	mux.HandleFunc("POST /api/usage/muse", s.museIngest)
 
-	go s.pruneSessions()
-	return securityHeaders(http.NewCrossOriginProtection().Handler(s.authenticate(mux))), nil
+	go s.pruneSessions(ctx)
+	return s.securityHeaders(http.NewCrossOriginProtection().Handler(s.authenticate(mux))), nil
 }
 
 func (s *Server) settings() store.Settings { return *s.set.Load() }
 
-func (s *Server) pruneSessions() {
+func (s *Server) pruneSessions(ctx context.Context) {
+	_ = s.st.PruneSessions()
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
 	for {
-		_ = s.st.PruneSessions()
-		time.Sleep(time.Hour)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_ = s.st.PruneSessions()
+		}
 	}
 }
 
 // securityHeaders keeps the UI out of frames and limits what pages can load.
-func securityHeaders(next http.Handler) http.Handler {
+func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "+
@@ -178,6 +188,9 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+		if s.isHTTPS(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
 		if r.URL.Path != "/healthz" && !strings.HasPrefix(r.URL.Path, "/static/") && r.URL.Path != "/themes.css" && r.URL.Path != "/favicon.ico" {
 			h.Set("Cache-Control", "no-store")
 		}
@@ -197,7 +210,6 @@ type layout struct {
 	Follow     bool
 	Compact    bool
 	Flash      string
-	FlashErr   string
 	Data       any
 }
 
@@ -829,7 +841,7 @@ func (s *Server) baseURL(r *http.Request) string {
 		return s.publicURL
 	}
 	scheme := "http"
-	if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+	if r.TLS != nil || (s.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https") {
 		scheme = "https"
 	}
 	return scheme + "://" + r.Host

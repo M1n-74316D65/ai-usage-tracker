@@ -28,6 +28,7 @@ const (
 	sessionLong     = 30 * 24 * time.Hour
 	pbkdf2Iter      = 600_000
 	maxFailures     = 5
+	maxLimiterKeys  = 4096
 	lockoutDuration = 15 * time.Minute
 	minPasswordLen  = 8
 )
@@ -66,7 +67,10 @@ func checkPassword(encoded, pw string) bool {
 }
 
 // dummyHash keeps the timing of unknown-user logins close to real ones.
-var dummyHash, _ = hashPassword("not-a-real-password")
+var dummyHash = sync.OnceValue(func() string {
+	h, _ := hashPassword("not-a-real-password")
+	return h
+})
 
 func validPassword(pw string) error {
 	if len([]rune(pw)) < minPasswordLen {
@@ -141,6 +145,24 @@ func (l *limiter) fail(key string) int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now()
+	if _, exists := l.failures[key]; !exists && len(l.failures) >= maxLimiterKeys {
+		for k := range l.failures {
+			l.recent(k, now)
+		}
+		if len(l.failures) >= maxLimiterKeys {
+			var oldestKey string
+			var oldestTime time.Time
+			for k, ts := range l.failures {
+				last := ts[len(ts)-1]
+				if oldestKey == "" || last.Before(oldestTime) {
+					oldestKey, oldestTime = k, last
+				}
+			}
+			if oldestKey != "" {
+				delete(l.failures, oldestKey)
+			}
+		}
+	}
 	r := append(l.recent(key, now), now)
 	l.failures[key] = r
 	return max(0, maxFailures-len(r))
@@ -156,15 +178,20 @@ func (l *limiter) reset(key string) {
 // trusted when TRACKER_TRUST_PROXY is set, since anyone can send them.
 func (s *Server) clientIP(r *http.Request) string {
 	if s.trustProxy {
-		if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
-			return ip
-		}
-		if ip := strings.TrimSpace(r.Header.Get("X-Real-IP")); ip != "" {
-			return ip
-		}
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			return strings.TrimSpace(first)
+		if s.proxyHeader != "" && !strings.EqualFold(s.proxyHeader, "X-Forwarded-For") {
+			if ip := strings.TrimSpace(r.Header.Get(s.proxyHeader)); ip != "" {
+				return ip
+			}
+		} else {
+			vals := r.Header.Values("X-Forwarded-For")
+			for j := len(vals) - 1; j >= 0; j-- {
+				parts := strings.Split(vals[j], ",")
+				for i := len(parts) - 1; i >= 0; i-- {
+					if ip := strings.TrimSpace(parts[i]); ip != "" {
+						return ip
+					}
+				}
+			}
 		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
@@ -348,7 +375,6 @@ type loginPage struct {
 	Locked    bool
 	LockedFor string
 	Setup     bool
-	SiteTheme string
 }
 
 func (s *Server) loginForm(w http.ResponseWriter, r *http.Request) {
@@ -377,9 +403,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u, err := s.st.GetUserByName(p.Username)
-	hash := dummyHash
+	var hash string
 	if err == nil {
 		hash = u.PwHash
+	} else {
+		hash = dummyHash()
 	}
 	if !checkPassword(hash, r.FormValue("password")) || err != nil {
 		left := s.lim.fail(ip)

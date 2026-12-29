@@ -40,7 +40,10 @@ CREATE TABLE IF NOT EXISTS settings (
 );
 `
 
-var ErrNotFound = errors.New("not found")
+var (
+	ErrNotFound  = errors.New("not found")
+	ErrLastAdmin = errors.New("cannot delete last admin")
+)
 
 // Roles.
 const (
@@ -141,8 +144,18 @@ func (s *Store) CountAdmins() (int, error) {
 }
 
 func (s *Store) SetPassword(id int64, pwHash string) error {
-	_, err := s.db.Exec(`UPDATE users SET pw_hash = ? WHERE id = ?`, pwHash, id)
-	return err
+	res, err := s.db.Exec(`UPDATE users SET pw_hash = ? WHERE id = ?`, pwHash, id)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (s *Store) SetPrefs(id int64, p Prefs) error {
@@ -162,6 +175,40 @@ func (s *Store) TouchLogin(id int64) error {
 func (s *Store) DeleteUser(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM users WHERE id = ?`, id)
 	return err
+}
+
+// DeleteUserChecked deletes a user inside a transaction while refusing to
+// remove the last admin.
+func (s *Store) DeleteUserChecked(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// Run the conditional DELETE first so SQLite acquires its write lock
+	// before inspecting remaining admins (avoids DEFERRED snapshot upgrade races).
+	res, err := tx.Exec(
+		`DELETE FROM users WHERE id = ? AND (role != ? OR (SELECT COUNT(*) FROM users WHERE role = ?) > 1)`,
+		id, RoleAdmin, RoleAdmin,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 1 {
+		return tx.Commit()
+	}
+	var role string
+	if err := tx.QueryRow(`SELECT role FROM users WHERE id = ?`, id).Scan(&role); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		return err
+	}
+	return ErrLastAdmin
 }
 
 // ---- sessions ----

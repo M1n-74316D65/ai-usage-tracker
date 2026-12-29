@@ -1,5 +1,6 @@
 {{define "content"}}
 <h1 class="page-title">Settings</h1>
+{{if .Error}}<div class="alert" role="alert">{{template "icon-alert"}}<span>{{.Error}}{{if .ErrorAt}} <a href="#{{.ErrorAt}}">Jump to section</a>{{end}}</span></div>{{end}}
 <div class="settings">
   <nav class="subnav" aria-label="Settings sections">
     <a href="#appearance">Appearance</a>

@@ -10,6 +10,9 @@ services:
     environment:
       TRACKER_PASSWORD: ${TRACKER_PASSWORD:-}
       TRACKER_TRUST_PROXY: ${TRACKER_TRUST_PROXY:-false}
+      # Optional single-IP proxy header (e.g. CF-Connecting-IP for Cloudflare Tunnel).
+      # Defaults to the rightmost X-Forwarded-For hop for Caddy/Traefik/nginx.
+      TRACKER_PROXY_HEADER: ${TRACKER_PROXY_HEADER:-}
       TRACKER_PUBLIC_URL: ${TRACKER_PUBLIC_URL:-}
       TRACKER_POLL_INTERVAL: 10m
       MUSE_INGEST_TOKEN: ${MUSE_INGEST_TOKEN:-}

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -313,6 +314,10 @@ func (s *Server) resetUserPassword(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		err = s.st.SetPassword(id, h)
 	}
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
 	if err == nil {
 		err = s.st.DeleteUserSessions(id, "")
 	}
@@ -333,18 +338,14 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		s.settingsError(w, r, "users", "You can't remove yourself.")
 		return
 	}
-	u, err := s.st.GetUser(id)
-	if err != nil {
+	switch err := s.st.DeleteUserChecked(id); {
+	case errors.Is(err, store.ErrNotFound):
 		http.NotFound(w, r)
 		return
-	}
-	if u.IsAdmin() {
-		if n, err := s.st.CountAdmins(); err != nil || n <= 1 {
-			s.settingsError(w, r, "users", "Keep at least one admin.")
-			return
-		}
-	}
-	if err := s.st.DeleteUser(id); err != nil {
+	case errors.Is(err, store.ErrLastAdmin):
+		s.settingsError(w, r, "users", "Keep at least one admin.")
+		return
+	case err != nil:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}

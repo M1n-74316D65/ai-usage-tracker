@@ -36,7 +36,7 @@ func newEnv(t *testing.T, cfg Config) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := New(st, box, poller.New(st, box, 10*time.Minute), cfg)
+	h, err := New(t.Context(), st, box, poller.New(st, box, 10*time.Minute), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,5 +309,221 @@ func TestQuotaForecastFromOneReading(t *testing.T) {
 	// Unknown window length with one reading: no guess.
 	if msg, _ := quotaForecast("budget: opus", one, now+6*86400, lvl); msg != "" {
 		t.Errorf("unknown window: %q", msg)
+	}
+}
+
+func TestProxyClientIPAndSpoofPrevention(t *testing.T) {
+	t.Run("default rightmost XFF ignores CF and X-Real-IP", func(t *testing.T) {
+		e := newEnv(t, Config{AdminPassword: "correct horse", TrustProxy: true})
+		for i := range maxFailures {
+			r := httptest.NewRequest("POST", "/login", strings.NewReader(url.Values{"username": {"admin"}, "password": {"nope"}}.Encode()))
+			r.RemoteAddr = "127.0.0.1:4321"
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("CF-Connecting-IP", fmt.Sprintf("9.9.9.%d", i))
+			r.Header.Set("X-Real-IP", fmt.Sprintf("8.8.8.%d", i))
+			r.Header.Set("X-Forwarded-For", fmt.Sprintf("1.2.3.%d, 198.51.100.7", i))
+			w := httptest.NewRecorder()
+			e.h.ServeHTTP(w, r)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("attempt %d: got %d", i, w.Code)
+			}
+		}
+		// Still locked out for 198.51.100.7 even with different spoofed left hop and CF header.
+		r := httptest.NewRequest("POST", "/login", strings.NewReader(url.Values{"username": {"admin"}, "password": {"correct horse"}}.Encode()))
+		r.RemoteAddr = "127.0.0.1:4321"
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("CF-Connecting-IP", "203.0.113.55")
+		r.Header.Set("X-Forwarded-For", "1.1.1.1, 198.51.100.7")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		if w.Code != http.StatusTooManyRequests {
+			t.Fatalf("expected lockout for 198.51.100.7, got %d", w.Code)
+		}
+		// Different rightmost hop is unaffected.
+		r2 := httptest.NewRequest("POST", "/login", strings.NewReader(url.Values{"username": {"admin"}, "password": {"correct horse"}}.Encode()))
+		r2.RemoteAddr = "127.0.0.1:4321"
+		r2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r2.Header.Set("X-Forwarded-For", "198.51.100.7, 198.51.100.8")
+		w2 := httptest.NewRecorder()
+		e.h.ServeHTTP(w2, r2)
+		if w2.Code != http.StatusSeeOther {
+			t.Fatalf("different rightmost hop should succeed, got %d", w2.Code)
+		}
+
+		// Multi-header X-Forwarded-For picks the rightmost entry of the last header line.
+		s := &Server{trustProxy: true}
+		rm := httptest.NewRequest("GET", "/", nil)
+		rm.RemoteAddr = "127.0.0.1:4321"
+		rm.Header.Add("X-Forwarded-For", "10.0.0.1")
+		rm.Header.Add("X-Forwarded-For", "10.0.0.2, 198.51.100.9 ")
+		if got := s.clientIP(rm); got != "198.51.100.9" {
+			t.Fatalf("multi-header XFF: got %q, want %q", got, "198.51.100.9")
+		}
+	})
+
+	t.Run("configured ProxyHeader CF-Connecting-IP ignores XFF", func(t *testing.T) {
+		s := &Server{trustProxy: true, proxyHeader: "CF-Connecting-IP"}
+		r := httptest.NewRequest("GET", "/", nil)
+		r.RemoteAddr = "127.0.0.1:4321"
+		r.Header.Set("CF-Connecting-IP", " 203.0.113.42 ")
+		r.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.7")
+		if got := s.clientIP(r); got != "203.0.113.42" {
+			t.Fatalf("got %q, want %q", got, "203.0.113.42")
+		}
+		// Missing configured header falls back to RemoteAddr rather than unconfigured XFF.
+		r2 := httptest.NewRequest("GET", "/", nil)
+		r2.RemoteAddr = "127.0.0.1:4321"
+		r2.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.7")
+		if got := s.clientIP(r2); got != "127.0.0.1" {
+			t.Fatalf("missing configured header: got %q, want %q", got, "127.0.0.1")
+		}
+	})
+
+	t.Run("TrustProxy false ignores all proxy headers and X-Forwarded-Proto", func(t *testing.T) {
+		s := &Server{trustProxy: false, proxyHeader: "CF-Connecting-IP"}
+		r := httptest.NewRequest("GET", "http://tracker.local/", nil)
+		r.Host = "tracker.local"
+		r.RemoteAddr = "192.0.2.5:9999"
+		r.Header.Set("CF-Connecting-IP", "203.0.113.42")
+		r.Header.Set("X-Real-IP", "8.8.8.8")
+		r.Header.Set("X-Forwarded-For", "1.2.3.4, 198.51.100.7")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		if got := s.clientIP(r); got != "192.0.2.5" {
+			t.Fatalf("clientIP got %q, want %q", got, "192.0.2.5")
+		}
+		if got := s.baseURL(r); got != "http://tracker.local" {
+			t.Fatalf("baseURL got %q, want %q", got, "http://tracker.local")
+		}
+	})
+}
+
+func TestLimiterBoundedMemory(t *testing.T) {
+	l := newLimiter()
+	for i := range maxLimiterKeys + 500 {
+		l.fail(fmt.Sprintf("10.0.%d.%d", i/256, i%256))
+	}
+	if len(l.failures) > maxLimiterKeys {
+		t.Fatalf("limiter grew to %d keys, want <= %d", len(l.failures), maxLimiterKeys)
+	}
+	// Expired entries are swept before evicting live entries.
+	l2 := newLimiter()
+	old := time.Now().Add(-lockoutDuration - time.Minute)
+	for i := range maxLimiterKeys {
+		l2.failures[fmt.Sprintf("k%d", i)] = []time.Time{old}
+	}
+	l2.failures["live"] = []time.Time{time.Now()}
+	l2.fail("new")
+	if _, ok := l2.failures["live"]; !ok {
+		t.Fatal("live entry evicted before expired entries")
+	}
+	if len(l2.failures) != 2 {
+		t.Fatalf("expected expired entries swept leaving 2 keys, got %d", len(l2.failures))
+	}
+	// When all entries are live, the key with the oldest latest failure is evicted.
+	l3 := newLimiter()
+	base := time.Now().Add(-time.Minute)
+	for i := range maxLimiterKeys {
+		l3.failures[fmt.Sprintf("k%d", i)] = []time.Time{base.Add(time.Duration(i) * time.Millisecond)}
+	}
+	l3.fail("newest")
+	if _, ok := l3.failures["k0"]; ok {
+		t.Fatal("oldest key k0 should have been evicted")
+	}
+	if _, ok := l3.failures["newest"]; !ok {
+		t.Fatal("newest key missing")
+	}
+	if len(l3.failures) != maxLimiterKeys {
+		t.Fatalf("len=%d, want %d", len(l3.failures), maxLimiterKeys)
+	}
+}
+
+func TestHSTSHeader(t *testing.T) {
+	t.Run("plain HTTP omits HSTS", func(t *testing.T) {
+		e := newEnv(t, Config{AdminPassword: "correct horse", TrustProxy: false})
+		r := httptest.NewRequest("GET", "/healthz", nil)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		if h := w.Header().Get("Strict-Transport-Security"); h != "" {
+			t.Fatalf("unexpected HSTS over plain HTTP: %q", h)
+		}
+	})
+
+	t.Run("trusted proxy X-Forwarded-Proto https sets HSTS", func(t *testing.T) {
+		e := newEnv(t, Config{AdminPassword: "correct horse", TrustProxy: true})
+		r := httptest.NewRequest("GET", "/healthz", nil)
+		r.Header.Set("X-Forwarded-Proto", "https")
+		w := httptest.NewRecorder()
+		e.h.ServeHTTP(w, r)
+		if h := w.Header().Get("Strict-Transport-Security"); h != "max-age=31536000; includeSubDomains" {
+			t.Fatalf("HSTS = %q", h)
+		}
+	})
+
+	t.Run("TRACKER_PUBLIC_URL https sets HSTS", func(t *testing.T) {
+		t.Setenv("TRACKER_PUBLIC_URL", "https://usage.example.com")
+		e := newEnv(t, Config{AdminPassword: "correct horse"})
+		w := e.do("GET", "/healthz", "10.0.0.1", "", nil)
+		if h := w.Header().Get("Strict-Transport-Security"); h != "max-age=31536000; includeSubDomains" {
+			t.Fatalf("HSTS = %q", h)
+		}
+	})
+}
+
+func TestResetMissingUserPassword404(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	admin := e.login("admin", "correct horse", "10.0.0.1")
+	w := e.do("POST", "/settings/users/99999/password", "10.0.0.1", admin, url.Values{"password": {"new-valid-pass"}})
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("reset missing user: got %d, want 404", w.Code)
+	}
+}
+
+func TestStoreAuthCheckedAndSettingsErrorBanner(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	adminUser, err := e.st.GetUserByName("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetPassword(99999, "hash"); err != store.ErrNotFound {
+		t.Fatalf("SetPassword missing user: got %v, want ErrNotFound", err)
+	}
+	if err := e.st.DeleteUserChecked(99999); err != store.ErrNotFound {
+		t.Fatalf("DeleteUserChecked missing user: got %v, want ErrNotFound", err)
+	}
+	if err := e.st.DeleteUserChecked(adminUser.ID); err != store.ErrLastAdmin {
+		t.Fatalf("DeleteUserChecked last admin: got %v, want ErrLastAdmin", err)
+	}
+	viewerID, err := e.st.CreateUser("viewer1", "hash", store.RoleViewer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteUserChecked(viewerID); err != nil {
+		t.Fatalf("DeleteUserChecked viewer: %v", err)
+	}
+	admin2ID, err := e.st.CreateUser("admin2", "hash", store.RoleAdmin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.DeleteUserChecked(admin2ID); err != nil {
+		t.Fatalf("DeleteUserChecked second admin: %v", err)
+	}
+	if err := e.st.DeleteUserChecked(adminUser.ID); err != store.ErrLastAdmin {
+		t.Fatalf("DeleteUserChecked remaining admin: got %v, want ErrLastAdmin", err)
+	}
+
+	// Self-delete in HTTP UI returns 400 with top banner linking to #users.
+	admin := e.login("admin", "correct horse", "10.0.0.1")
+	w := e.do("POST", fmt.Sprintf("/settings/users/%d/delete", adminUser.ID), "10.0.0.1", admin, url.Values{})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("self-delete status: got %d, want 400", w.Code)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `href="#users"`) {
+		t.Errorf("settings error banner missing anchor link to #users")
+	}
+	// Missing user delete returns 404.
+	if w := e.do("POST", "/settings/users/99999/delete", "10.0.0.1", admin, url.Values{}); w.Code != http.StatusNotFound {
+		t.Fatalf("delete missing user: got %d, want 404", w.Code)
 	}
 }
