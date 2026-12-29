@@ -235,10 +235,15 @@ func (s *Store) SaveResult(id int64, r *core.Result) error {
 	return tx.Commit()
 }
 
+// ErrExpiredSnapshot is returned by SaveMuseSnapshot when recorded_at is older
+// than the configured retention window.
+var ErrExpiredSnapshot = errors.New("snapshot is older than retention window")
+
 // SaveMuseSnapshot appends one Muse reading. Pushes are deduplicated on
 // (account, recorded_at); a duplicate returns the reading stored earlier.
 // The reading is also projected into quota_snapshots using the last known
-// value of every field, so a partial push never hides a limit window.
+// value of every field at or before recorded_at, so a partial push never
+// hides a limit window or pulls future values backward.
 func (s *Store) SaveMuseSnapshot(accountID int64, snap core.MuseSnapshot) (core.MuseSnapshot, bool, error) {
 	if snap.Source == "" {
 		snap.Source = "muse"
@@ -246,13 +251,17 @@ func (s *Store) SaveMuseSnapshot(accountID int64, snap core.MuseSnapshot) (core.
 	if snap.ReceivedAt == 0 {
 		snap.ReceivedAt = time.Now().Unix()
 	}
+	cutoff := snap.ReceivedAt - s.retentionDays.Load()*86400
+	if snap.RecordedAt < cutoff {
+		return snap, false, ErrExpiredSnapshot
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return snap, false, err
 	}
 	defer tx.Rollback()
 
-	prev, err := latestMuseValues(tx, accountID)
+	prev, err := latestMuseValues(tx, accountID, snap.RecordedAt)
 	if err != nil {
 		return snap, false, err
 	}
@@ -316,13 +325,20 @@ func (s *Store) SaveMuseSnapshot(accountID int64, snap core.MuseSnapshot) (core.
 		}
 	}
 
-	if _, err := tx.Exec(`UPDATE accounts SET last_poll = ?, last_error = '',
+	var maxRecordedAt int64
+	if err := tx.QueryRow(`SELECT COALESCE(MAX(recorded_at), 0) FROM muse_snapshots WHERE account_id = ?`, accountID).Scan(&maxRecordedAt); err != nil {
+		return snap, false, err
+	}
+	plan := ""
+	if snap.Plan != "" && snap.RecordedAt >= maxRecordedAt {
+		plan = snap.Plan
+	}
+	if _, err := tx.Exec(`UPDATE accounts SET last_poll = MAX(last_poll, ?), last_error = '',
 		plan = CASE WHEN ? != '' THEN ? ELSE plan END WHERE id = ?`,
-		snap.ReceivedAt, snap.Plan, snap.Plan, accountID); err != nil {
+		snap.ReceivedAt, plan, plan, accountID); err != nil {
 		return snap, false, err
 	}
 
-	cutoff := snap.ReceivedAt - s.retentionDays.Load()*86400
 	if _, err := tx.Exec(`DELETE FROM muse_snapshots WHERE account_id = ? AND recorded_at < ?`, accountID, cutoff); err != nil {
 		return snap, false, err
 	}
@@ -349,11 +365,11 @@ func nullableInt(n int64) any {
 	return n
 }
 
-// latestMuseValues returns the last reported value of each Muse field, newest
-// first, so pushes that omit a line keep the previous reading.
-func latestMuseValues(tx *sql.Tx, accountID int64) (core.MuseSnapshot, error) {
+// latestMuseValues returns the last reported value of each Muse field at or
+// before upTo, newest first, so pushes that omit a line keep the previous reading.
+func latestMuseValues(tx *sql.Tx, accountID, upTo int64) (core.MuseSnapshot, error) {
 	rows, err := tx.Query(`SELECT plan, weekly_percent, weekly_resets_at, additional_percent,
-		additional_tokens_remaining FROM muse_snapshots WHERE account_id = ? ORDER BY recorded_at DESC`, accountID)
+		additional_tokens_remaining FROM muse_snapshots WHERE account_id = ? AND recorded_at <= ? ORDER BY recorded_at DESC`, accountID, upTo)
 	if err != nil {
 		return core.MuseSnapshot{}, err
 	}

@@ -24,7 +24,7 @@ func musePost(t *testing.T, e *env, token, body string) *httptest.ResponseRecord
 func TestMuseIngest(t *testing.T) {
 	const token = "6f7a2f0c9e1b4d8a"
 	e := newEnv(t, Config{AdminPassword: "correct horse", MuseToken: token})
-	recorded := time.Now().UTC().Truncate(time.Second)
+	recorded := time.Now().UTC().Truncate(time.Second).Add(-12 * time.Hour)
 	resets := recorded.Add(5 * 24 * time.Hour)
 	full := fmt.Sprintf(`{"source":"muse","recorded_at":%q,"plan":"free",
 		"weekly_limit":{"percent_used":12,"resets_at":%q},
@@ -160,5 +160,29 @@ func TestMuseIngestWithoutTokenConfigured(t *testing.T) {
 	}
 	if _, err := e.st.FindAccountByProvider("muse"); err == nil {
 		t.Error("rejected push created an account")
+	}
+}
+
+func TestMuseIngestTimeBounds(t *testing.T) {
+	const token = "6f7a2f0c9e1b4d8a"
+	e := newEnv(t, Config{AdminPassword: "correct horse", MuseToken: token})
+	now := time.Now().UTC().Truncate(time.Second)
+
+	future := fmt.Sprintf(`{"source":"muse","recorded_at":%q,"weekly_limit":{"percent_used":99}}`,
+		now.Add(time.Hour).Format(time.RFC3339))
+	if w := musePost(t, e, token, future); w.Code != http.StatusBadRequest {
+		t.Errorf("future recorded_at: status %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	expired := fmt.Sprintf(`{"source":"muse","recorded_at":%q,"weekly_limit":{"percent_used":50}}`,
+		now.Add(-120*24*time.Hour).Format(time.RFC3339))
+	if w := musePost(t, e, token, expired); w.Code != http.StatusBadRequest {
+		t.Errorf("expired recorded_at: status %d, want 400: %s", w.Code, w.Body.String())
+	}
+
+	if a, err := e.st.FindAccountByProvider("muse"); err == nil {
+		if q, _ := e.st.LatestQuotas(a.ID); len(q) != 0 {
+			t.Errorf("rejected pushes pinned LatestQuotas: %+v", q)
+		}
 	}
 }

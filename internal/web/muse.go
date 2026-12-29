@@ -83,7 +83,11 @@ func (s *Server) museIngest(w http.ResponseWriter, r *http.Request) {
 		jsonError(w, http.StatusBadRequest, "recorded_at is required")
 		return
 	}
-	recordedAt, err := museTime(in.RecordedAt)
+	recordedAt, err := museRecordedAt(in.RecordedAt)
+	if errors.Is(err, errFutureRecordedAt) {
+		jsonError(w, http.StatusBadRequest, "recorded_at "+err.Error())
+		return
+	}
 	if err != nil {
 		jsonError(w, http.StatusBadRequest, "recorded_at must be RFC 3339: "+err.Error())
 		return
@@ -143,6 +147,10 @@ func (s *Server) museIngest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stored, created, err := s.st.SaveMuseSnapshot(a.ID, snap)
+	if errors.Is(err, store.ErrExpiredSnapshot) {
+		jsonError(w, http.StatusBadRequest, "recorded_at is older than the retention window")
+		return
+	}
 	if err != nil {
 		slog.Error("save muse snapshot", "err", err)
 		jsonError(w, http.StatusInternalServerError, "could not store the snapshot")
@@ -193,6 +201,19 @@ func (s *Server) museAccount() (store.Account, error) {
 		return a, err
 	}
 	return s.st.GetAccount(id)
+}
+
+var errFutureRecordedAt = errors.New("must not be more than 10 minutes in the future")
+
+func museRecordedAt(raw string) (int64, error) {
+	ts, err := museTime(raw)
+	if err != nil {
+		return 0, err
+	}
+	if time.Unix(ts, 0).After(time.Now().Add(10 * time.Minute)) {
+		return 0, errFutureRecordedAt
+	}
+	return ts, nil
 }
 
 func museTime(raw string) (int64, error) {

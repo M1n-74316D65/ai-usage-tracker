@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -242,5 +243,117 @@ func TestModelTotalsExcludesFutureDays(t *testing.T) {
 	}
 	if got, err := st.ModelTotals(id, 0); err != nil || len(got) != 0 {
 		t.Errorf("ModelTotals(0) = %+v, %v; want empty slice, nil", got, err)
+	}
+}
+
+func TestMuseSnapshotOutOfOrderAndExpired(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.CreateAccount("Muse", "muse", []byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	t2 := now
+	t1 := now.Add(-6 * time.Hour)
+	tOld := now.Add(-100 * 24 * time.Hour)
+	reset2 := now.Add(5 * 24 * time.Hour).Unix()
+	pct40, pct5, pct10 := 40.0, 5.0, 10.0
+	tokens1B := int64(1_000_000_000)
+
+	// Push newer snapshot T2 first.
+	if _, created, err := st.SaveMuseSnapshot(id, core.MuseSnapshot{
+		Source:                    "muse",
+		RecordedAt:                t2.Unix(),
+		ReceivedAt:                t2.Unix(),
+		Plan:                      "power",
+		WeeklyPercent:             &pct40,
+		WeeklyResetsAt:            reset2,
+		AdditionalPercent:         &pct5,
+		AdditionalTokensRemaining: &tokens1B,
+	}); err != nil || !created {
+		t.Fatalf("save T2: created=%v err=%v", created, err)
+	}
+
+	// Push delayed/backfill snapshot T1 with older plan and omitted fields.
+	if _, created, err := st.SaveMuseSnapshot(id, core.MuseSnapshot{
+		Source:        "muse",
+		RecordedAt:    t1.Unix(),
+		ReceivedAt:    t1.Unix(),
+		Plan:          "free",
+		WeeklyPercent: &pct10,
+	}); err != nil || !created {
+		t.Fatalf("save T1: created=%v err=%v", created, err)
+	}
+
+	a, err := st.GetAccount(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Plan != "power" {
+		t.Errorf("accounts.plan = %q, want %q (backfill must not revert plan)", a.Plan, "power")
+	}
+	if a.LastPoll != t2.Unix() {
+		t.Errorf("accounts.last_poll = %d, want %d (must keep MAX)", a.LastPoll, t2.Unix())
+	}
+
+	quotas, err := st.LatestQuotas(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byWin := map[string]core.Quota{}
+	for _, q := range quotas {
+		byWin[q.Window] = q
+	}
+	if len(byWin) != 2 || byWin["weekly"].UsedPercent != 40 || byWin["additional tokens"].UsedPercent != 5 {
+		t.Errorf("LatestQuotas = %+v, want weekly=40 and additional=5", quotas)
+	}
+
+	addHist, err := st.QuotaHistory(id, "additional tokens", time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(addHist) != 1 || addHist[0].TS != t2.Unix() {
+		t.Errorf("additional tokens history = %+v, want only T2", addHist)
+	}
+
+	weekHist, err := st.QuotaHistory(id, "weekly", time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(weekHist) != 2 {
+		t.Fatalf("weekly history = %+v, want 2 samples", weekHist)
+	}
+	if weekHist[0].TS != t1.Unix() || weekHist[0].UsedPercent != 10 || weekHist[0].ResetsAt != 0 {
+		t.Errorf("weekly history[0] = %+v, want TS=%d Used=10 ResetsAt=0", weekHist[0], t1.Unix())
+	}
+	if weekHist[1].TS != t2.Unix() || weekHist[1].UsedPercent != 40 || weekHist[1].ResetsAt != reset2 {
+		t.Errorf("weekly history[1] = %+v, want TS=%d Used=40 ResetsAt=%d", weekHist[1], t2.Unix(), reset2)
+	}
+
+	// Push expired snapshot beyond default 90-day retention.
+	_, created, err := st.SaveMuseSnapshot(id, core.MuseSnapshot{
+		Source:        "muse",
+		RecordedAt:    tOld.Unix(),
+		ReceivedAt:    now.Unix(),
+		Plan:          "expired",
+		WeeklyPercent: &pct10,
+	})
+	if !errors.Is(err, ErrExpiredSnapshot) || created {
+		t.Errorf("save T_old: created=%v err=%v; want false, ErrExpiredSnapshot", created, err)
+	}
+	a, _ = st.GetAccount(id)
+	if a.Plan != "power" {
+		t.Errorf("accounts.plan after expired push = %q, want %q", a.Plan, "power")
+	}
+	var count int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM muse_snapshots WHERE account_id = ?`, id).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Errorf("muse_snapshots count = %d, want 2", count)
 	}
 }
