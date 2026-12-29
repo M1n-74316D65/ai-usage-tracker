@@ -1,17 +1,18 @@
 {{define "content"}}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/accounts">Accounts</a><span aria-hidden="true">/</span><span>{{.Name}}</span></nav>
-
-<div class="acct-top">
-  <div class="acct-id">
-    <div>
-      <div class="title-row"><h1>{{.Name}}</h1>{{if .Plan}}<span class="pill">{{.Plan}}</span>{{end}}</div>
-      <div class="muted">{{.ProviderLabel}} · added {{date .CreatedAt}} · {{if .IsPush}}last push{{else}}updated{{end}} {{ago .LastPoll}}</div>
-    </div>
+<div class="bar">
+  <div class="bar-left">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <a href="/accounts">Accounts</a>
+      <span class="sep" aria-hidden="true">/</span>
+      <h1 class="bar-title">{{.Name}}</h1>
+      {{if .Plan}}<span class="tag">{{.Plan}}</span>{{end}}
+    </nav>
+    <span class="bar-sub">{{.ProviderLabel}} · added {{date .CreatedAt}} · {{if .IsPush}}last push{{else}}updated{{end}} {{ago .LastPoll}}</span>
   </div>
   {{if .CanEdit}}
-  <div class="actions">
-    <details class="pop">
-      <summary class="btn">{{template "icon-edit"}}Rename</summary>
+  <div class="bar-right actions">
+    <details class="pop right">
+      <summary class="btn">{{template "icon-edit"}}<span>Rename</span></summary>
       <form method="post" action="/accounts/{{.ID}}/rename" class="pop-body">
         <label for="rename">New name</label>
         <input id="rename" name="name" value="{{.Name}}" required maxlength="100">
@@ -20,56 +21,65 @@
     </details>
     {{if .IsPush}}
       {{if not .IsSnapshot}}
-      <form method="post" action="/accounts/{{.ID}}/token" data-confirm="Issue a new push token? The current one stops working."><button class="btn">{{template "icon-key"}}New push token</button></form>
+      <form method="post" action="/accounts/{{.ID}}/token" data-confirm="Issue a new push token? The current one stops working."><button class="btn">{{template "icon-key"}}<span>New push token</span></button></form>
       {{end}}
     {{else}}
-    <form method="post" action="/accounts/{{.ID}}/poll"><input type="hidden" name="back" value="/accounts/{{.ID}}"><button class="btn">{{template "icon-refresh"}}Refresh now</button></form>
+    <form method="post" action="/accounts/{{.ID}}/poll"><input type="hidden" name="back" value="/accounts/{{.ID}}"><button class="btn">{{template "icon-refresh"}}<span>Refresh now</span></button></form>
     {{end}}
-    <form method="post" action="/accounts/{{.ID}}/delete" data-confirm="Delete {{.Name}} and all its history?"><button class="btn btn-danger">{{template "icon-trash"}}Delete</button></form>
+    <form method="post" action="/accounts/{{.ID}}/delete" data-confirm="Delete {{.Name}} and all its history?"><button class="btn btn-danger">{{template "icon-trash"}}<span>Delete</span></button></form>
   </div>
   {{end}}
 </div>
 
 {{template "error-note" .LastError}}
 
-<div class="tiles small-tiles">
+<section class="kpi-strip" aria-label="Summary">
   {{range .Tiles}}
-  <div class="tile">
-    <div class="tile-label">{{.Label}}</div>
-    <div class="tile-value{{if .Level}} lvl-{{.Level}}{{end}}">{{.Value}}</div>
-    <div class="tile-sub">{{.Sub}}</div>
+  <div class="kpi">
+    <div class="kpi-label">{{.Label}}</div>
+    <div class="kpi-value{{if .Level}} lvl-{{.Level}}{{end}}">{{.Value}}</div>
+    <div class="kpi-sub">{{.Sub}}</div>
   </div>
   {{end}}
-</div>
+</section>
 
 {{if .IsSub}}
-<section class="panel" aria-labelledby="win-h">
-  <h2 id="win-h">Limit windows · last 30 days</h2>
+<section class="band" aria-labelledby="win-h">
+  <div class="band-head">
+    <h2 id="win-h">Limit windows · last 30 days</h2>
+    {{if .Quotas}}<span class="muted small">Dashed line: {{.Warn}}% warning level</span>{{end}}
+  </div>
   {{range .Quotas}}
   <div class="window">
     <div class="window-info">
-      <div class="q-top"><span class="q-name strong">{{.Label}}</span><span class="big-pct lvl-{{.Level}}">{{pct .UsedPercent}}</span></div>
-      <div class="meter thick"><span class="fill-{{.Level}}" style="{{.Fill}}"></span></div>
+      <div class="q-top">
+        <span class="q-name strong">{{.Label}}</span>
+        <span class="q-meta"></span>
+        <span class="big-pct lvl-{{.Level}}">{{pct .UsedPercent}}</span>
+      </div>
+      <div class="meter"><span class="fill-{{.Level}}" style="{{.Fill}}"></span></div>
       <div class="muted small">{{if .ResetsIn}}resets {{.ResetsIn}} · {{end}}{{if .Detail}}{{.Detail}} · {{end}}peak {{pct .Peak}} in 30 days</div>
-      {{if .Forecast}}<div class="fc-line lvl-{{.FcLevel}}">{{template "icon-trend"}}{{.Forecast}}</div>{{end}}
+      {{if .Forecast}}<div class="fc-line lvl-{{.FcLevel}}">{{template "icon-trend"}}<span>{{.Forecast}}</span></div>{{end}}
     </div>
     {{.Chart}}
   </div>
-  {{else}}<p class="muted">No limit data yet.</p>{{end}}
-  {{if .Quotas}}<p class="muted small">Dashed line: the {{.Warn}}% warning level from Settings. Forecasts assume you keep the average pace since each window began.</p>{{end}}
+  {{else}}<p class="muted small">No limit data yet.</p>{{end}}
+  {{if .Quotas}}<p class="muted small footnote">Forecasts assume you keep the average pace since each window began.</p>{{end}}
 </section>
-{{template "account-details" .}}
+<section class="band" aria-labelledby="det-h">
+  {{template "account-details" .}}
+</section>
 {{else}}
 
-<section class="panel" id="chart" aria-labelledby="chart-h">
-  <div class="panel-head">
+<section class="band" id="chart" aria-labelledby="chart-h">
+  <div class="band-head center-y">
     <h2 id="chart-h">Daily {{.Chart.Metric}} · last 30 days{{if .Chart.HasFc}} and 14-day forecast{{end}}</h2>
     {{if .Metrics}}<div role="group" aria-label="Metric">{{template "seg" .Metrics}}</div>{{end}}
   </div>
   <div class="chart">
     <div class="y-axis" aria-hidden="true">{{range .Chart.Axis}}<span>{{.}}</span>{{end}}</div>
     <div class="chart-main">
-      <div class="bars big" role="img" aria-label="Daily {{.Chart.Metric}} for 30 days{{if .Chart.HasFc}}, then a 14-day forecast at the current rate{{end}}">
+      <div class="bars" role="img" aria-label="Daily {{.Chart.Metric}} for 30 days{{if .Chart.HasFc}}, then a 14-day forecast at the current rate{{end}}">
         {{range .Chart.Bars}}<span class="{{.Class}}" style="{{.Style}}" title="{{.Title}}"></span>{{end}}
       </div>
       <div class="axis{{if .Chart.HasFc}} with-fc{{end}}">
@@ -88,75 +98,81 @@
 </section>
 
 {{with .Forecast}}
-<section class="panel" aria-labelledby="fc-h">
-  <div class="panel-head">
-    <div>
-      <h2 id="fc-h">Forecast</h2>
-      <div class="muted small">Straight-line estimate from your recent average spend</div>
+<section aria-labelledby="fc-h">
+  <div class="band flush">
+    <div class="band-head center-y">
+      <div>
+        <h2 id="fc-h">Forecast</h2>
+        <div class="muted small">Straight-line estimate from your recent average spend</div>
+      </div>
+      <div class="bar-right"><span class="muted small">Average over</span><div role="group" aria-label="Forecast basis">{{template "seg" $.Bases}}</div></div>
     </div>
-    <div class="inline-ctl"><span class="muted small">Average over</span><div role="group" aria-label="Forecast basis">{{template "seg" $.Bases}}</div></div>
   </div>
-  <div class="tiles inner">
-    <div class="tile flat"><div class="tile-label">Burn rate</div><div class="tile-value">{{money .Rate}}/day</div><div class="tile-sub">{{.Basis}}-day average</div></div>
-    <div class="tile flat"><div class="tile-label">Projected for {{.MonthName}}</div><div class="tile-value">{{money .MonthTotal}}</div><div class="tile-sub">{{money .SpentMonth}} spent so far</div></div>
+  <div class="kpi-strip inner-strip">
+    <div class="kpi"><div class="kpi-label">Burn rate</div><div class="kpi-value">{{money .Rate}}/day</div><div class="kpi-sub">{{.Basis}}-day average</div></div>
+    <div class="kpi"><div class="kpi-label">Projected for {{.MonthName}}</div><div class="kpi-value">{{money .MonthTotal}}</div><div class="kpi-sub">{{money .SpentMonth}} spent so far</div></div>
     {{if .HasLimit}}
       {{if .LimitHits}}
-      <div class="tile flat"><div class="tile-label">Limit reached</div><div class="tile-value lvl-warn">~{{.LimitDate}}</div><div class="tile-sub">{{if .LimitReset}}before it resets {{.LimitReset}}{{else}}{{money .LimitLeft}} left{{end}}</div></div>
+      <div class="kpi"><div class="kpi-label">Limit reached</div><div class="kpi-value lvl-warn">~{{.LimitDate}}</div><div class="kpi-sub">{{if .LimitReset}}before it resets {{.LimitReset}}{{else}}{{money .LimitLeft}} left{{end}}</div></div>
       {{else}}
-      <div class="tile flat"><div class="tile-label">Limit reached</div><div class="tile-value lvl-ok">Not this cycle</div><div class="tile-sub">resets {{.LimitReset}} with room to spare</div></div>
+      <div class="kpi"><div class="kpi-label">Limit reached</div><div class="kpi-value lvl-ok">Not this cycle</div><div class="kpi-sub">resets {{.LimitReset}} with room to spare</div></div>
       {{end}}
     {{end}}
     {{if .HasBalance}}
-    <div class="tile flat"><div class="tile-label">Balance runs out</div><div class="tile-value lvl-{{.BalanceLvl}}">~{{.BalanceDate}}</div><div class="tile-sub">about {{days .BalanceDays}} days</div></div>
+    <div class="kpi"><div class="kpi-label">Balance runs out</div><div class="kpi-value lvl-{{.BalanceLvl}}">~{{.BalanceDate}}</div><div class="kpi-sub">about {{days .BalanceDays}} days</div></div>
     {{end}}
   </div>
 </section>
 {{end}}
 
-<div class="split">
-  <section class="panel grow" aria-labelledby="models-h">
-    <h2 id="models-h">By model · 30 days</h2>
+<div class="split-band">
+  <section class="split-main" aria-labelledby="models-h">
+    <div class="band-head"><h2 id="models-h">By model · 30 days</h2></div>
     {{if .Models}}
-    <div class="table-wrap"><table>
-      <thead><tr><th scope="col">Model</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache</th><th scope="col">Tokens</th></tr></thead>
-      <tbody>{{range .Models}}<tr>
-        <td><div class="strong">{{.Model}}</div><div class="share"><span style="{{.Share}}"></span></div></td>
-        <td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens (.CacheRead)}} / {{tokens .CacheWrite}}</td><td class="strong">{{tokens .Tokens}}</td>
-      </tr>{{end}}</tbody>
-    </table></div>
-    {{else}}<p class="muted">No per-model usage in the last 30 days.</p>{{end}}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th scope="col">Model</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache</th><th scope="col">Tokens</th></tr></thead>
+        <tbody>{{range .Models}}<tr>
+          <td><div class="strong">{{.Model}}</div><div class="share"><span style="{{.Share}}"></span></div></td>
+          <td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens .CacheRead}} / {{tokens .CacheWrite}}</td><td class="strong">{{tokens .Tokens}}</td>
+        </tr>{{end}}</tbody>
+      </table>
+    </div>
+    {{else}}<p class="muted small">No per-model usage in the last 30 days.</p>{{end}}
   </section>
-  <aside class="side">
+  <aside class="split-side">
     {{if .Quotas}}
-    <section class="panel" aria-labelledby="lim-h">
-      <h2 id="lim-h">Limits</h2>
+    <section class="side-block" aria-labelledby="lim-h">
+      <div class="band-head"><h2 id="lim-h">Limits</h2></div>
       {{range .Quotas}}{{template "quota" .}}{{end}}
     </section>
     {{end}}
-    {{template "account-details" .}}
+    <section class="side-block" aria-labelledby="det-h">
+      {{template "account-details" .}}
+    </section>
   </aside>
 </div>
 
 {{if .Days}}
-<details class="panel daily">
+<details class="band daily">
   <summary><h2>Daily numbers</h2></summary>
-  <div class="table-wrap"><table>
-    <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Cost</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th></tr></thead>
-    <tbody>{{range .Days}}<tr><td>{{.Day}}</td><td>{{money .USD}}</td><td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens .CacheRead}}</td><td>{{tokens .CacheWrite}}</td></tr>{{end}}</tbody>
-  </table></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Cost</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th></tr></thead>
+      <tbody>{{range .Days}}<tr><td>{{.Day}}</td><td>{{money .USD}}</td><td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens .CacheRead}}</td><td>{{tokens .CacheWrite}}</td></tr>{{end}}</tbody>
+    </table>
+  </div>
 </details>
 {{end}}
 {{end}}
 {{end}}
 
 {{define "account-details"}}
-<section class="panel" aria-labelledby="det-h">
-  <h2 id="det-h">Details</h2>
-  <dl class="details">
-    <dt>Service</dt><dd>{{.ProviderLabel}}</dd>
-    <dt>Connected with</dt><dd>{{.CredLabel}}</dd>
-    <dt>Checked</dt><dd>{{if .IsSnapshot}}when Muse pushes a snapshot{{else if .IsPush}}when your machine pushes{{else}}{{.Interval}}{{end}}</dd>
-    <dt>Added</dt><dd>{{date .CreatedAt}}</dd>
-  </dl>
-</section>
+<div class="band-head"><h2 id="det-h">Details</h2></div>
+<dl class="details">
+  <dt>Service</dt><dd>{{.ProviderLabel}}</dd>
+  <dt>Connected with</dt><dd>{{.CredLabel}}</dd>
+  <dt>Checked</dt><dd>{{if .IsSnapshot}}when Muse pushes a snapshot{{else if .IsPush}}when your machine pushes{{else}}{{.Interval}}{{end}}</dd>
+  <dt>Added</dt><dd>{{date .CreatedAt}}</dd>
+</dl>
 {{end}}

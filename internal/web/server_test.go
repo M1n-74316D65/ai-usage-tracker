@@ -929,3 +929,56 @@ func TestDashboardFlatWorkspaceStructure(t *testing.T) {
 		}
 	})
 }
+
+func TestAccountDetailFlatBands(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	sub, api, push := e.seed()
+	c := e.login("admin", "correct horse", "10.0.0.1")
+
+	apiBody := e.do("GET", fmt.Sprintf("/accounts/%d", api), "10.0.0.1", c, nil).Body.String()
+	for _, want := range []string{
+		`class="bar"`,
+		`class="crumbs"`,
+		`class="kpi-strip"`,
+		`class="kpi-strip inner-strip"`,
+		`class="split-band"`,
+		`Rename`,
+		`Refresh now`,
+		`Delete`,
+		`Burn rate`,
+		`Projected for`,
+		`Limit reached`,
+		`Balance runs out`,
+		`By model`,
+		`Details`,
+		`Daily numbers`,
+	} {
+		if !strings.Contains(apiBody, want) {
+			t.Errorf("API detail missing %q", want)
+		}
+	}
+	for _, forbid := range []string{`class="panel"`, `class="tile"`, `pbadge`} {
+		if strings.Contains(apiBody, forbid) {
+			t.Errorf("API detail still contains legacy %q", forbid)
+		}
+	}
+
+	subBody := e.do("GET", fmt.Sprintf("/accounts/%d", sub), "10.0.0.1", c, nil).Body.String()
+	for _, want := range []string{`class="bar"`, `class="kpi-strip"`, `Limit windows`, `Details`, `Subscription sign-in (OAuth)`} {
+		if !strings.Contains(subBody, want) {
+			t.Errorf("sub detail missing %q", want)
+		}
+	}
+	for _, forbid := range []string{`class="panel"`, `class="tile"`, `pbadge`} {
+		if strings.Contains(subBody, forbid) {
+			t.Errorf("sub detail still contains legacy %q", forbid)
+		}
+	}
+
+	pushBody := e.do("GET", fmt.Sprintf("/accounts/%d", push), "10.0.0.1", c, nil).Body.String()
+	for _, want := range []string{`New push token`, `class="err-strip"`, `token expired`} {
+		if !strings.Contains(pushBody, want) {
+			t.Errorf("push detail missing %q", want)
+		}
+	}
+}
