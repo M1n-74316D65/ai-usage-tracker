@@ -1033,3 +1033,53 @@ func TestSecondaryPagesFlatRender(t *testing.T) {
 		t.Errorf("/setup missing flat auth-box or heading")
 	}
 }
+
+func TestReviewFixesLayoutAndThemeHierarchy(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	e.seed()
+	c := e.login("admin", "correct horse", "10.0.0.1")
+
+	css := e.do("GET", "/static/style.css", "10.0.0.1", "", nil).Body.String()
+	// 1. Negative-margin .table-wrap must be scoped to padded containers, not unpadded /accounts.
+	if strings.Contains(css, ".table-wrap { overflow-x: auto; margin: 0 calc(var(--pad-x) * -1);") {
+		t.Error("unscoped negative-margin .table-wrap overflows /accounts horizontally")
+	}
+	if !strings.Contains(css, ".band .table-wrap, .split-main .table-wrap") {
+		t.Error("expected scoped .band .table-wrap, .split-main .table-wrap negative-margin rule")
+	}
+	// 2. Mobile/tablet Rename popover must align left when .actions wraps.
+	if !strings.Contains(css, ".actions .pop.right .pop-body { left: 0; right: auto; }") {
+		t.Error("missing narrow-viewport left-align override for .actions .pop.right .pop-body")
+	}
+	// 3. Long unbroken strings must wrap safely.
+	for _, want := range []string{
+		".bar-title { font-size: 15px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }",
+		".kpi-sub { font-size: 12.5px; color: var(--muted); margin-top: 5px; overflow-wrap: anywhere; }",
+		".share-item a { text-decoration: none; font-weight: 500; color: var(--text); overflow-wrap: anywhere; }",
+		".item-row > div { min-width: 0; overflow-wrap: anywhere; }",
+	} {
+		if !strings.Contains(css, want) {
+			t.Errorf("style.css missing wrap guard %q", want)
+		}
+	}
+	// 4. Wrapped .kpi-strip and .add-grid use hairline gap grid (no stray left border on row 2).
+	if strings.Contains(css, ".kpi + .kpi { border-left: 1px solid var(--hairline); }") {
+		t.Error(".kpi + .kpi border-left leaves stray border when wrapped")
+	}
+	if strings.Contains(css, ".add-col + .add-col { border-left: 1px solid var(--hairline); }") {
+		t.Error(".add-col + .add-col border-left leaves stray border when wrapped")
+	}
+	// 5. Sidebar active/hover & hairline contrast must work on all 19 themes (including Bg == Surface2 light themes).
+	if !strings.Contains(css, "color-mix(in srgb, var(--text) 10%, var(--bg))") {
+		t.Error("sidebar active state should mix --text into --bg so light themes with Bg == Surface2 stay distinct")
+	}
+	if !strings.Contains(css, "--side-line: color-mix(in srgb, var(--text) 12%, var(--bg))") {
+		t.Error("missing contrast-safe --side-line token for sidebar hairlines")
+	}
+
+	// Ensure /accounts renders cleanly with full-band table inside workspace.
+	acctsBody := e.do("GET", "/accounts", "10.0.0.1", c, nil).Body.String()
+	if !strings.Contains(acctsBody, `class="data-table full-band"`) {
+		t.Error("/accounts missing data-table full-band")
+	}
+}
