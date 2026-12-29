@@ -744,3 +744,30 @@ func TestOAuthFinishRejectsDevicePendingAndExpired(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultThemeIsGruvbox(t *testing.T) {
+	if got := themeOrDefault("").ID; got != "gruvbox" {
+		t.Fatalf("themeOrDefault(\"\").ID = %q, want gruvbox", got)
+	}
+	light, dark := systemPair("gruvbox")
+	if light.ID != "gruvboxlight" || dark.ID != "gruvbox" {
+		t.Fatalf("systemPair(gruvbox) = (%q, %q), want (gruvboxlight, gruvbox)", light.ID, dark.ID)
+	}
+	light2, dark2 := systemPair("monokai")
+	if light2.ID != "gruvboxlight" || dark2.ID != "monokai" {
+		t.Fatalf("systemPair(monokai) = (%q, %q), want (gruvboxlight, monokai)", light2.ID, dark2.ID)
+	}
+
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	loginBody := e.do("GET", "/login", "10.0.0.1", "", nil).Body.String()
+	for _, want := range []string{`data-theme="gruvbox"`, `data-theme-light="gruvboxlight"`, `data-theme-dark="gruvbox"`} {
+		if !strings.Contains(loginBody, want) {
+			t.Errorf("/login missing %s", want)
+		}
+	}
+	c := e.login("admin", "correct horse", "10.0.0.1")
+	dashBody := e.do("GET", "/", "10.0.0.1", c, nil).Body.String()
+	if !strings.Contains(dashBody, `data-theme="gruvbox"`) {
+		t.Errorf("/ missing data-theme=\"gruvbox\"")
+	}
+}

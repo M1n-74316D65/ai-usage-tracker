@@ -18,7 +18,7 @@ type theme struct {
 	Colors themeColors
 }
 
-const defaultTheme = "catppuccin"
+const defaultTheme = "gruvbox"
 
 func themeByID(id string) (theme, bool) {
 	for _, t := range themes {
@@ -45,11 +45,11 @@ func systemPair(id string) (light, dark theme) {
 	case t.Dark && ok:
 		return other, t
 	case t.Dark:
-		return themeOrDefault("latte"), t
+		return themeOrDefault("gruvboxlight"), t
 	case ok:
 		return t, other
 	default:
-		return t, themeOrDefault("catppuccin")
+		return t, themeOrDefault("gruvbox")
 	}
 }
 
