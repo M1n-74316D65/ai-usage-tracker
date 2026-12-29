@@ -578,3 +578,114 @@ func (s *Store) ModelTotals(id int64, days int) ([]ModelTotal, error) {
 	}
 	return out, rows.Err()
 }
+
+// AccountNavSummary holds lightweight per-account status and 30d totals for sidebar navigation.
+type AccountNavSummary struct {
+	ID          int64
+	Name        string
+	Provider    string
+	LastError   string
+	HasQuota    bool
+	PeakQuota   float64
+	CostRange   float64
+	TokensRange int64
+}
+
+// AccountNavSummaries returns lightweight account summaries ordered by name COLLATE NOCASE.
+func (s *Store) AccountNavSummaries(days int) ([]AccountNavSummary, error) {
+	rows, err := s.db.Query(`SELECT id, name, provider, last_error FROM accounts ORDER BY name COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	var out []AccountNavSummary
+	byID := map[int64]*AccountNavSummary{}
+	for rows.Next() {
+		var a AccountNavSummary
+		if err := rows.Scan(&a.ID, &a.Name, &a.Provider, &a.LastError); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	for i := range out {
+		byID[out[i].ID] = &out[i]
+	}
+
+	qRows, err := s.db.Query(`SELECT account_id, MAX(used_percent) FROM (
+		SELECT q.account_id, q.win, q.used_percent, MAX(q.rowid)
+		FROM quota_snapshots q
+		JOIN (SELECT account_id, MAX(ts) AS max_ts FROM quota_snapshots GROUP BY account_id) m
+			ON q.account_id = m.account_id AND q.ts = m.max_ts
+		GROUP BY q.account_id, q.win
+	) GROUP BY account_id`)
+	if err != nil {
+		return nil, err
+	}
+	for qRows.Next() {
+		var id int64
+		var peak float64
+		if err := qRows.Scan(&id, &peak); err != nil {
+			qRows.Close()
+			return nil, err
+		}
+		if a := byID[id]; a != nil {
+			a.HasQuota, a.PeakQuota = true, peak
+		}
+	}
+	qRows.Close()
+	if err := qRows.Err(); err != nil {
+		return nil, err
+	}
+
+	if days <= 0 {
+		return out, nil
+	}
+	now := time.Now().UTC()
+	since := now.AddDate(0, 0, -(days - 1)).Format(time.DateOnly)
+	today := now.Format(time.DateOnly)
+
+	cRows, err := s.db.Query(`SELECT account_id, SUM(usd) FROM daily_cost WHERE day >= ? AND day <= ? GROUP BY account_id`, since, today)
+	if err != nil {
+		return nil, err
+	}
+	for cRows.Next() {
+		var id int64
+		var usd float64
+		if err := cRows.Scan(&id, &usd); err != nil {
+			cRows.Close()
+			return nil, err
+		}
+		if a := byID[id]; a != nil {
+			a.CostRange = usd
+		}
+	}
+	cRows.Close()
+	if err := cRows.Err(); err != nil {
+		return nil, err
+	}
+
+	uRows, err := s.db.Query(`SELECT account_id, SUM(input + output + cache_read + cache_write)
+		FROM daily_usage WHERE day >= ? AND day <= ? GROUP BY account_id`, since, today)
+	if err != nil {
+		return nil, err
+	}
+	for uRows.Next() {
+		var id, tok int64
+		if err := uRows.Scan(&id, &tok); err != nil {
+			uRows.Close()
+			return nil, err
+		}
+		if a := byID[id]; a != nil {
+			a.TokensRange = tok
+		}
+	}
+	uRows.Close()
+	return out, uRows.Err()
+}

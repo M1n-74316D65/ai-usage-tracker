@@ -3,7 +3,6 @@
 
 <div class="acct-top">
   <div class="acct-id">
-    <span class="pbadge big" style="{{.Badge}}" aria-hidden="true">{{.Initials}}</span>
     <div>
       <div class="title-row"><h1>{{.Name}}</h1>{{if .Plan}}<span class="pill">{{.Plan}}</span>{{end}}</div>
       <div class="muted">{{.ProviderLabel}} · added {{date .CreatedAt}} · {{if .IsPush}}last push{{else}}updated{{end}} {{ago .LastPoll}}</div>

@@ -43,11 +43,11 @@ type accountView struct {
 	IsPush        bool
 	IsSub         bool // card shows limit windows instead of spend/tokens
 	IsSnapshot    bool // fed by a provider that pushes snapshots (Muse)
-	Badge         template.CSS
-	Initials      string
 	Quotas        []quotaView
 	Spark         template.HTML
 	SparkLabel    string
+	SparkShort    string
+	ActivitySpark template.HTML
 	RangeDays     int
 	CostToday     float64
 	CostRange     float64
@@ -57,27 +57,6 @@ type accountView struct {
 	Forecast      *spendForecast
 	NeedsAction   bool
 	daily         []store.DayTotal
-}
-
-// providerStyle gives each service a recognizable badge.
-func providerStyle(id string) (color, initials string) {
-	switch id {
-	case "claude-sub":
-		return "#B4532A", "Cl"
-	case "anthropic-api":
-		return "#8A3B1C", "An"
-	case "chatgpt-sub":
-		return "#0E7C66", "GP"
-	case "openai-api":
-		return "#1F6F5C", "OA"
-	case "openrouter":
-		return "#5B5BD6", "OR"
-	case "opencode", "opencode-console":
-		return "#2563EB", "OC"
-	case "muse":
-		return "#6D28D9", "Mu"
-	}
-	return "#64748B", strings.ToUpper(id[:min(2, len(id))])
 }
 
 var windowWords = map[string]string{"5h": "5-hour", "7d": "Weekly", "1d": "Daily", "24h": "Daily", "30d": "Monthly",
@@ -126,8 +105,6 @@ type viewOpts struct {
 // accountMeta fills account metadata strictly in memory with no database queries.
 func accountMeta(a store.Account) accountView {
 	v := accountView{Account: a, ProviderLabel: a.Provider, Kind: "api"}
-	color, initials := providerStyle(a.Provider)
-	v.Badge, v.Initials = template.CSS("background:"+color), initials
 	if prov, ok := providers.Get(a.Provider); ok {
 		v.ProviderLabel = prov.Label()
 		switch prov.Kind() {
@@ -187,6 +164,7 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 				sparkFrom = q.ResetsAt
 				v.Spark = sparkline(downsample(percents(hist), 120), 100)
 				v.SparkLabel = qv.Label + " use, last 7 days"
+				v.SparkShort = qv.Label + " · 7d"
 			}
 		}
 		v.Quotas = append(v.Quotas, qv)
@@ -213,6 +191,7 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 		v.daily = days
 		if !o.detail {
 			v.Bars = dayBars(shown, v.AnyCost)
+			v.ActivitySpark = dailySparkline(shown, v.AnyCost)
 		}
 		if v.AnyCost {
 			v.Forecast = s.spendForecast(days, o.basis, a.Balance, v.Quotas)
@@ -590,16 +569,43 @@ func downsample(vals []float64, n int) []float64 {
 }
 
 func sparkline(vals []float64, top float64) template.HTML {
-	if len(vals) < 2 {
+	if len(vals) < 2 || top <= 0 {
 		return ""
 	}
-	const w, h = 160.0, 32.0
+	const w, h = 112.0, 24.0
 	var pts strings.Builder
 	for i, x := range vals {
 		fmt.Fprintf(&pts, "%.1f,%.1f ", float64(i)*w/float64(len(vals)-1), h-2-math.Min(x, top)/top*(h-4))
 	}
-	return template.HTML(fmt.Sprintf(`<svg class="spark" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" aria-hidden="true"><polyline points="%s"/></svg>`,
-		w, h, strings.TrimSpace(pts.String())))
+	return template.HTML(fmt.Sprintf(`<svg class="spark" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" aria-hidden="true"><line class="spark-base" x1="0" y1="%.0f" x2="%.0f" y2="%.0f"/><polyline points="%s"/></svg>`,
+		w, h, h-1, w, h-1, strings.TrimSpace(pts.String())))
+}
+
+func dailySparkline(days []store.DayTotal, money bool) template.HTML {
+	if len(days) < 2 {
+		return ""
+	}
+	vals := make([]float64, len(days))
+	top := 0.0
+	for i, d := range days {
+		if money {
+			vals[i] = d.USD
+		} else {
+			vals[i] = float64(d.Tokens())
+		}
+		top = math.Max(top, vals[i])
+	}
+	const w, h = 110.0, 22.0
+	var pts strings.Builder
+	for i, x := range vals {
+		y := h - 1
+		if top > 0 {
+			y = h - 2 - (x/top)*(h-4)
+		}
+		fmt.Fprintf(&pts, "%.1f,%.1f ", float64(i)*w/float64(len(vals)-1), y)
+	}
+	return template.HTML(fmt.Sprintf(`<svg class="spark spark-api" viewBox="0 0 %.0f %.0f" preserveAspectRatio="none" aria-hidden="true"><line class="spark-base" x1="0" y1="%.0f" x2="%.0f" y2="%.0f"/><polyline points="%s"/></svg>`,
+		w, h, h-1, w, h-1, strings.TrimSpace(pts.String())))
 }
 
 // windowChart draws a limit window's history with the warning threshold.
@@ -667,6 +673,17 @@ func money(f float64) string {
 		return "$" + strconv.FormatFloat(math.Round(f), 'f', 0, 64)
 	}
 	return fmt.Sprintf("$%.2f", f)
+}
+
+func shortMoney(f float64) string {
+	switch {
+	case f >= 1000:
+		return fmt.Sprintf("$%.1fk", f/1000)
+	case f >= 10:
+		return fmt.Sprintf("$%.0f", f)
+	default:
+		return fmt.Sprintf("$%.2f", f)
+	}
 }
 
 // browserName gives a short "Firefox on Linux" style label for a session.

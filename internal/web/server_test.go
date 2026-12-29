@@ -771,3 +771,64 @@ func TestDefaultThemeIsGruvbox(t *testing.T) {
 		t.Errorf("/ missing data-theme=\"gruvbox\"")
 	}
 }
+
+func TestDashboardSpendSharesAndNavAccounts(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	subID, apiID, pushID := e.seed()
+
+	// Add a second API account with smaller spend so shares sort descending.
+	api2ID, err := e.st.CreateAccount("Work org", "anthropic-api", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().UTC().Format(time.DateOnly)
+	if err := e.st.SaveResult(api2ID, &core.Result{
+		Costs: []core.DailyCost{{Day: today, USD: 21.0}},
+		Usage: []core.DailyUsage{{Day: today, Model: "claude", Input: 500}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	nav := e.s.navAccounts(apiID)
+	if len(nav) != 4 {
+		t.Fatalf("navAccounts len = %d, want 4: %+v", len(nav), nav)
+	}
+	byID := map[int64]navAccount{}
+	for _, item := range nav {
+		byID[item.ID] = item
+	}
+	if byID[subID].Metric != "82%" || byID[subID].Status != "warn" || byID[subID].Current {
+		t.Errorf("sub nav = %+v, want 82%% warn Current=false", byID[subID])
+	}
+	if byID[apiID].Metric != "$105" || !byID[apiID].Current {
+		t.Errorf("api nav = %+v, want $105 Current=true", byID[apiID])
+	}
+	if byID[api2ID].Metric != "$21" || byID[api2ID].Status != "ok" {
+		t.Errorf("api2 nav = %+v, want $21 ok", byID[api2ID])
+	}
+	if byID[pushID].Metric != "Err" || byID[pushID].Status != "crit" {
+		t.Errorf("push nav = %+v, want Err crit", byID[pushID])
+	}
+
+	shares, todayTotal := computeSpendShares([]accountView{
+		{Account: store.Account{ID: api2ID, Name: "Work org"}, AnyCost: true, CostToday: 21.0, CostRange: 21.0},
+		{Account: store.Account{ID: apiID, Name: "OpenRouter"}, AnyCost: true, CostToday: 1.5, CostRange: 105.0},
+		{Account: store.Account{ID: pushID, Name: "OpenCode"}, AnyCost: false, CostToday: 0, CostRange: 0},
+	}, 126.0)
+	if todayTotal != 22.5 {
+		t.Fatalf("todayTotal = %v, want 22.5", todayTotal)
+	}
+	if len(shares) != 2 {
+		t.Fatalf("shares len = %d, want 2: %+v", len(shares), shares)
+	}
+	if shares[0].ID != apiID || shares[0].Color != 0 || shares[1].ID != api2ID || shares[1].Color != 1 {
+		t.Fatalf("shares order/colors = %+v", shares)
+	}
+	if sum := shares[0].Percent + shares[1].Percent; sum < 99.9 || sum > 100.1 {
+		t.Fatalf("shares percent sum = %v, want ~100", sum)
+	}
+	emptyShares, zeroToday := computeSpendShares(nil, 0)
+	if len(emptyShares) != 0 || zeroToday != 0 {
+		t.Fatalf("zero spend shares = %+v, %v", emptyShares, zeroToday)
+	}
+}

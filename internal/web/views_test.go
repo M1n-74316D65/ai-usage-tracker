@@ -2,7 +2,6 @@ package web
 
 import (
 	"fmt"
-	"html/template"
 	"strings"
 	"testing"
 	"time"
@@ -200,14 +199,12 @@ func TestAccountMetaNoDBQueries(t *testing.T) {
 		wantSub    bool
 		wantPush   bool
 		wantSnap   bool
-		wantBadge  template.CSS
-		wantInit   string
 		wantAction bool
 	}{
-		{"claude-sub", "", "Claude subscription", "sub", true, true, false, false, "background:#B4532A", "Cl", false},
-		{"openai-api", "bad key", "OpenAI API", "api", false, false, false, false, "background:#1F6F5C", "OA", true},
-		{"opencode", "", "OpenCode (local sessions)", "push", false, false, true, false, "background:#2563EB", "OC", false},
-		{"muse", "stale", "Muse", "sub", false, true, true, true, "background:#6D28D9", "Mu", true},
+		{"claude-sub", "", "Claude subscription", "sub", true, true, false, false, false},
+		{"openai-api", "bad key", "OpenAI API", "api", false, false, false, false, true},
+		{"opencode", "", "OpenCode (local sessions)", "push", false, false, true, false, false},
+		{"muse", "stale", "Muse", "sub", false, true, true, true, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.provider, func(t *testing.T) {
@@ -215,11 +212,42 @@ func TestAccountMetaNoDBQueries(t *testing.T) {
 			if v.ProviderLabel != tc.wantLabel || v.Kind != tc.wantKind ||
 				v.IsOAuth != tc.wantOAuth || v.IsSub != tc.wantSub ||
 				v.IsPush != tc.wantPush || v.IsSnapshot != tc.wantSnap ||
-				v.Badge != tc.wantBadge || v.Initials != tc.wantInit ||
 				v.NeedsAction != tc.wantAction {
 				t.Fatalf("accountMeta(%s) = %+v", tc.provider, v)
 			}
 		})
+	}
+}
+
+func TestDailySparkline(t *testing.T) {
+	if got := dailySparkline(nil, true); got != "" {
+		t.Fatalf("nil days = %q, want empty", got)
+	}
+	if got := dailySparkline([]store.DayTotal{{Day: "2026-12-29", USD: 1}}, true); got != "" {
+		t.Fatalf("1 day = %q, want empty", got)
+	}
+	zeros := []store.DayTotal{{Day: "2026-12-28"}, {Day: "2026-12-29"}}
+	gotZero := string(dailySparkline(zeros, true))
+	if !strings.Contains(gotZero, `class="spark spark-api"`) || !strings.Contains(gotZero, `aria-hidden="true"`) || !strings.Contains(gotZero, `spark-base`) {
+		t.Fatalf("zero days sparkline = %q", gotZero)
+	}
+	pos := []store.DayTotal{
+		{Day: "2026-12-27", USD: 1, Input: 100},
+		{Day: "2026-12-28", USD: 4, Input: 400},
+		{Day: "2026-12-29", USD: 2, Input: 200},
+	}
+	gotCost := string(dailySparkline(pos, true))
+	gotTok := string(dailySparkline(pos, false))
+	if !strings.Contains(gotCost, `<polyline points="`) || !strings.Contains(gotTok, `<polyline points="`) {
+		t.Fatalf("missing polyline: cost=%q tok=%q", gotCost, gotTok)
+	}
+}
+
+func TestShortMoney(t *testing.T) {
+	for in, want := range map[float64]string{0: "$0.00", 1.17: "$1.17", 9.99: "$9.99", 10: "$10", 58.44: "$58", 1250: "$1.2k", 1500: "$1.5k"} {
+		if got := shortMoney(in); got != want {
+			t.Errorf("shortMoney(%v) = %q, want %q", in, got, want)
+		}
 	}
 }
 
@@ -251,13 +279,21 @@ func TestBuildViewSkipChartsAndDaily(t *testing.T) {
 	if v.Quotas[0].Peak != 0 || v.Quotas[0].Forecast != "" || v.Quotas[0].FcLevel != "" || v.Quotas[0].Chart != "" {
 		t.Fatalf("skipCharts populated quota history/chart fields: %+v", v.Quotas[0])
 	}
-	if v.Spark != "" || v.SparkLabel != "" || v.Bars != nil || v.Forecast != nil || v.daily != nil {
-		t.Fatalf("skipCharts populated chart/forecast/daily fields: spark=%q bars=%d fc=%v daily=%d",
-			v.Spark, len(v.Bars), v.Forecast, len(v.daily))
+	if v.Spark != "" || v.SparkLabel != "" || v.ActivitySpark != "" || v.Bars != nil || v.Forecast != nil || v.daily != nil {
+		t.Fatalf("skipCharts populated chart/forecast/daily fields: spark=%q activity=%q bars=%d fc=%v daily=%d",
+			v.Spark, v.ActivitySpark, len(v.Bars), v.Forecast, len(v.daily))
 	}
 	if !v.AnyCost || v.CostToday <= 0 || v.CostRange <= 0 || v.TokensRange <= 0 {
 		t.Fatalf("skipCharts dropped summary totals: any=%v today=%v range=%v tok=%d",
 			v.AnyCost, v.CostToday, v.CostRange, v.TokensRange)
+	}
+
+	ov, err := s.buildView(api, viewOpts{days: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ov.ActivitySpark == "" {
+		t.Fatalf("overview buildView missing ActivitySpark")
 	}
 
 	sv, err := s.buildView(sub, viewOpts{days: 30, skipCharts: true})

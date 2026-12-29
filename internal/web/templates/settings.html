@@ -54,7 +54,6 @@
           <ul class="toggle-list">
           {{range .Accounts}}
             <li><label>
-              <span class="pbadge sm" style="{{.Badge}}" aria-hidden="true">{{.Initials}}</span>
               <span class="grow"><span class="strong">{{.Name}}</span> <span class="muted small">{{.Provider}}</span></span>
               <input type="checkbox" class="switch-input" name="show" value="{{.ID}}"{{if .Shown}} checked{{end}}>
             </label></li>

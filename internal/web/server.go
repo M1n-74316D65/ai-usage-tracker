@@ -19,6 +19,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -205,10 +206,20 @@ func (s *Server) securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+type navAccount struct {
+	ID      int64
+	Name    string
+	Metric  string
+	Status  string
+	Current bool
+}
+
 // layout is what base.html renders around every page.
 type layout struct {
 	Title      string
 	Nav        string
+	ActiveAcct int64
+	Accounts   []navAccount
 	User       *store.User
 	Theme      string
 	ThemeLabel string
@@ -233,6 +244,46 @@ var flashes = map[string]string{
 	"deleted":    "Account deleted.",
 }
 
+func (s *Server) navAccounts(activeID int64) []navAccount {
+	rows, err := s.st.AccountNavSummaries(30)
+	if err != nil {
+		slog.Error("nav accounts", "err", err)
+		return nil
+	}
+	out := make([]navAccount, 0, len(rows))
+	for _, a := range rows {
+		v := accountMeta(store.Account{ID: a.ID, Name: a.Name, Provider: a.Provider, LastError: a.LastError})
+		item := navAccount{ID: a.ID, Name: a.Name, Status: "ok", Current: a.ID == activeID}
+		switch {
+		case a.LastError != "":
+			item.Status, item.Metric = "crit", "Err"
+		case v.IsSub:
+			if a.HasQuota {
+				item.Status, item.Metric = s.level(a.PeakQuota), fmt.Sprintf("%.0f%%", a.PeakQuota)
+			}
+		case v.IsPush:
+			if a.TokensRange > 0 {
+				item.Metric = tokens(a.TokensRange)
+			} else if a.CostRange > 0 {
+				item.Metric = shortMoney(a.CostRange)
+			}
+		default:
+			if a.HasQuota {
+				if lvl := s.level(a.PeakQuota); lvl != "ok" {
+					item.Status = lvl
+				}
+			}
+			if a.CostRange > 0 {
+				item.Metric = shortMoney(a.CostRange)
+			} else if a.TokensRange > 0 {
+				item.Metric = tokens(a.TokensRange)
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 func (s *Server) newLayout(r *http.Request, title, nav string, data any) layout {
 	l := layout{Title: title, Nav: nav, Data: data}
 	prefs := store.Prefs{Theme: defaultTheme, FollowSystem: true}
@@ -250,11 +301,23 @@ func (s *Server) newLayout(r *http.Request, title, nav string, data any) layout 
 	if r.URL.Query().Has("ok") {
 		l.Flash = flashes[r.URL.Query().Get("ok")]
 	}
+	if l.User != nil {
+		l.Accounts = s.navAccounts(0)
+	}
 	return l
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, page, title, nav string, data any) {
 	s.renderLayout(w, page, s.newLayout(r, title, nav, data))
+}
+
+func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, activeID int64, title string, data any) {
+	l := s.newLayout(r, title, "accounts", data)
+	l.ActiveAcct = activeID
+	for i := range l.Accounts {
+		l.Accounts[i].Current = l.Accounts[i].ID == activeID
+	}
+	s.renderLayout(w, "account", l)
 }
 
 func (s *Server) renderLayout(w http.ResponseWriter, page string, l layout) {
@@ -293,6 +356,48 @@ type option struct {
 	Active bool
 }
 
+type spendShare struct {
+	ID      int64
+	Name    string
+	Cost    float64
+	Percent float64
+	Width   template.CSS
+	Color   int
+}
+
+func computeSpendShares(api []accountView, total float64) ([]spendShare, float64) {
+	var today float64
+	var shares []spendShare
+	for _, v := range api {
+		if !v.AnyCost {
+			continue
+		}
+		today += v.CostToday
+		if v.CostRange > 0 {
+			shares = append(shares, spendShare{ID: v.ID, Name: v.Name, Cost: v.CostRange})
+		}
+	}
+	slices.SortFunc(shares, func(a, b spendShare) int {
+		switch {
+		case a.Cost > b.Cost:
+			return -1
+		case a.Cost < b.Cost:
+			return 1
+		default:
+			return strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
+		}
+	})
+	if total <= 0 {
+		return nil, today
+	}
+	for i := range shares {
+		shares[i].Percent = shares[i].Cost / total * 100
+		shares[i].Width = template.CSS(fmt.Sprintf("flex-grow:%.4f", shares[i].Cost))
+		shares[i].Color = i % 5
+	}
+	return shares, today
+}
+
 type dashboardPage struct {
 	Total, Hidden int
 	Subs, API     []accountView
@@ -303,7 +408,9 @@ type dashboardPage struct {
 	Ranges        []option
 	RangeLabel    string
 	Spend         float64
+	SpendToday    float64
 	SpendAccounts int
+	SpendShares   []spendShare
 	Tokens        int64
 	Closest       *closest
 	Attention     int
@@ -397,6 +504,7 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			p.SpendAccounts++
 		}
 	}
+	p.SpendShares, p.SpendToday = computeSpendShares(p.API, p.Spend)
 	s.render(w, r, "dashboard", "Dashboard", "dashboard", p)
 }
 
@@ -493,7 +601,7 @@ func (s *Server) accountDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Tiles = append(p.Tiles, tile{"Limit windows", strconv.Itoa(len(v.Quotas)), "tracked", ""},
 			tile{last, ago(a.LastPoll), every, ""})
-		s.render(w, r, "account", a.Name, "accounts", p)
+		s.renderAccount(w, r, a.ID, a.Name, p)
 		return
 	}
 
@@ -547,7 +655,7 @@ func (s *Server) accountDetail(w http.ResponseWriter, r *http.Request) {
 		}
 		p.Models = append(p.Models, modelRow{m, template.CSS(fmt.Sprintf("width:%.1f%%", share))})
 	}
-	s.render(w, r, "account", a.Name, "accounts", p)
+	s.renderAccount(w, r, a.ID, a.Name, p)
 }
 
 type newPage struct {

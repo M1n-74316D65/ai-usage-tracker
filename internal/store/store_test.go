@@ -396,3 +396,104 @@ func TestSaveResultClearPlan(t *testing.T) {
 		t.Fatalf("plan = %q, want %q", a.Plan, "pro")
 	}
 }
+
+func TestAccountNavSummaries(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	empty, err := st.AccountNavSummaries(30)
+	if err != nil {
+		t.Fatalf("empty AccountNavSummaries: %v", err)
+	}
+	if len(empty) != 0 {
+		t.Fatalf("empty len = %d, want 0", len(empty))
+	}
+
+	subID, err := st.CreateAccount("claude max", "claude-sub", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apiID, err := st.CreateAccount("OpenRouter", "openrouter", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pushID, err := st.CreateAccount("opencode desktop", "opencode", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshID, err := st.CreateAccount("zeta fresh", "openai-api", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Older higher snapshot must be ignored; same-second duplicate uses MAX(rowid).
+	oldTS := time.Now().UTC().Add(-time.Hour).Unix()
+	newTS := time.Now().UTC().Truncate(time.Second).Unix()
+	if _, err := st.db.Exec(`INSERT INTO quota_snapshots(account_id, ts, win, used_percent, resets_at, detail) VALUES
+		(?, ?, '5h', 99, 0, ''),
+		(?, ?, '5h', 55, 0, ''),
+		(?, ?, '5h', 82, 0, ''),
+		(?, ?, '7d', 41, 0, '')`,
+		subID, oldTS, subID, newTS, subID, newTS, subID, newTS); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now().UTC()
+	today := now.Format(time.DateOnly)
+	yesterday := now.AddDate(0, 0, -1).Format(time.DateOnly)
+	tooOld := now.AddDate(0, 0, -30).Format(time.DateOnly)
+	future := now.AddDate(0, 0, 1).Format(time.DateOnly)
+	if err := st.SaveResult(apiID, &core.Result{
+		Costs: []core.DailyCost{
+			{Day: today, USD: 2.5},
+			{Day: yesterday, USD: 10.0},
+			{Day: tooOld, USD: 99.0},
+			{Day: future, USD: 50.0},
+		},
+		Usage: []core.DailyUsage{
+			{Day: today, Model: "m", Input: 100, Output: 50},
+			{Day: tooOld, Model: "m", Input: 9000},
+			{Day: future, Model: "m", Input: 5000},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveResult(pushID, &core.Result{
+		Usage: []core.DailyUsage{{Day: today, Model: "m", Input: 700, Output: 300}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecordError(pushID, "token expired"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.AccountNavSummaries(30)
+	if err != nil {
+		t.Fatalf("AccountNavSummaries(30): %v", err)
+	}
+	if len(got) != 4 {
+		t.Fatalf("len = %d, want 4: %+v", len(got), got)
+	}
+	// Ordered by name COLLATE NOCASE.
+	wantOrder := []int64{subID, pushID, apiID, freshID}
+	for i, wantID := range wantOrder {
+		if got[i].ID != wantID {
+			t.Fatalf("order[%d] = %+v, want ID %d", i, got[i], wantID)
+		}
+	}
+	if !got[0].HasQuota || got[0].PeakQuota != 82 {
+		t.Errorf("sub = %+v, want HasQuota=true PeakQuota=82", got[0])
+	}
+	if got[1].LastError != "token expired" || got[1].TokensRange != 1000 {
+		t.Errorf("push = %+v, want error + 1000 tokens", got[1])
+	}
+	if got[2].CostRange != 12.5 || got[2].TokensRange != 150 || got[2].HasQuota {
+		t.Errorf("api = %+v, want CostRange=12.5 TokensRange=150 HasQuota=false", got[2])
+	}
+	if got[3].HasQuota || got[3].CostRange != 0 || got[3].TokensRange != 0 {
+		t.Errorf("fresh = %+v, want zeroes", got[3])
+	}
+}

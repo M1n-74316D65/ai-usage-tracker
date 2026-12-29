@@ -22,8 +22,6 @@ type accountToggle struct {
 	ID       int64
 	Name     string
 	Provider string
-	Badge    any
-	Initials string
 	Shown    bool
 }
 
@@ -78,8 +76,7 @@ func (s *Server) settingsData(r *http.Request) (settingsPage, error) {
 	}
 	for _, a := range accounts {
 		v := accountMeta(a)
-		p.Accounts = append(p.Accounts, accountToggle{ID: a.ID, Name: a.Name, Provider: v.ProviderLabel,
-			Badge: v.Badge, Initials: v.Initials, Shown: !u.Prefs.IsHidden(a.ID)})
+		p.Accounts = append(p.Accounts, accountToggle{ID: a.ID, Name: a.Name, Provider: v.ProviderLabel, Shown: !u.Prefs.IsHidden(a.ID)})
 	}
 	sessions, err := s.st.ListSessions(u.ID)
 	if err != nil {
