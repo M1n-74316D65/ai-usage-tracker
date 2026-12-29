@@ -228,8 +228,9 @@ func (s *Store) SaveResult(id int64, r *core.Result) error {
 		return err
 	}
 	if _, err := tx.Exec(`UPDATE accounts SET last_poll = ?, last_error = '',
-		plan = CASE WHEN ? != '' THEN ? ELSE plan END, balance = COALESCE(?, balance) WHERE id = ?`,
-		now, r.Plan, r.Plan, r.Balance, id); err != nil {
+		plan = CASE WHEN ? != '' THEN ? WHEN ? THEN '' ELSE plan END,
+		balance = COALESCE(?, balance) WHERE id = ?`,
+		now, r.Plan, r.Plan, r.ClearPlan, r.Balance, id); err != nil {
 		return err
 	}
 	return tx.Commit()

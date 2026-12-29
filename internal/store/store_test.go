@@ -357,3 +357,42 @@ func TestMuseSnapshotOutOfOrderAndExpired(t *testing.T) {
 		t.Errorf("muse_snapshots count = %d, want 2", count)
 	}
 }
+
+func TestSaveResultClearPlan(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.CreateAccount("or", "openrouter", []byte("k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveResult(id, &core.Result{Plan: "free tier"}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := st.GetAccount(id); a.Plan != "free tier" {
+		t.Fatalf("plan = %q, want %q", a.Plan, "free tier")
+	}
+	// Empty Plan without ClearPlan preserves the existing plan.
+	if err := st.SaveResult(id, &core.Result{}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := st.GetAccount(id); a.Plan != "free tier" {
+		t.Fatalf("plan = %q, want %q (preserved)", a.Plan, "free tier")
+	}
+	// Empty Plan with ClearPlan clears the stored plan.
+	if err := st.SaveResult(id, &core.Result{ClearPlan: true}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := st.GetAccount(id); a.Plan != "" {
+		t.Fatalf("plan = %q, want empty string", a.Plan)
+	}
+	// Non-empty Plan takes precedence over ClearPlan.
+	if err := st.SaveResult(id, &core.Result{Plan: "pro", ClearPlan: true}); err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := st.GetAccount(id); a.Plan != "pro" {
+		t.Fatalf("plan = %q, want %q", a.Plan, "pro")
+	}
+}

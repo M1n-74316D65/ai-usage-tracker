@@ -93,10 +93,11 @@ type Quota struct {
 
 // Result is what a provider returns from one poll.
 type Result struct {
-	Usage  []DailyUsage
-	Costs  []DailyCost
-	Quotas []Quota
-	Plan   string
+	Usage     []DailyUsage
+	Costs     []DailyCost
+	Quotas    []Quota
+	Plan      string
+	ClearPlan bool // clears stored plan when Plan is empty
 	// Balance is remaining prepaid credit in USD, if the provider reports one.
 	Balance *float64
 }
