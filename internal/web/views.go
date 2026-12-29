@@ -184,7 +184,7 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 		return v, nil
 	}
 
-	need := max(o.days, 30) // 30 days are needed for the forecast and month totals
+	need := max(o.days, 31) // 31 days are needed for the forecast and full month totals
 	days, err := s.st.DailyTotals(a.ID, need)
 	if err != nil {
 		return v, err
@@ -199,7 +199,7 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 	}
 	v.CostToday = days[len(days)-1].USD
 	if !o.detail {
-		v.Bars = dayBars(shown, v.AnyCost, "")
+		v.Bars = dayBars(shown, v.AnyCost)
 	}
 	if v.AnyCost {
 		v.Forecast = s.spendForecast(days, o.basis, a.Balance, v.Quotas)
@@ -228,7 +228,7 @@ func windowStart(window string, resetsAt int64) (int64, bool) {
 		return 0, false
 	}
 	head, _, _ := strings.Cut(strings.ToLower(window), " ")
-	reset := time.Unix(resetsAt, 0)
+	reset := time.Unix(resetsAt, 0).UTC()
 	switch head {
 	case "daily":
 		return reset.Add(-24 * time.Hour).Unix(), true
@@ -259,6 +259,9 @@ func quotaForecast(window string, hist []store.QuotaSample, resetsAt int64, leve
 		return "", ""
 	}
 	last := hist[len(hist)-1]
+	if last.UsedPercent >= 100 {
+		return "", ""
+	}
 	first := last
 	start, known := windowStart(window, resetsAt)
 	if known && start < last.TS {
@@ -290,8 +293,16 @@ func quotaForecast(window string, hist []store.QuotaSample, resetsAt int64, leve
 		}
 		return "", ""
 	}
-	toFull := (100 - last.UsedPercent) / rate
+	cur := last.UsedPercent + rate*math.Max(0, now-float64(last.TS))
+	if cur >= 100 {
+		return "", ""
+	}
+	toFull := (100 - cur) / rate
+	const maxQuotaForecastSec = 365 * 86400
 	if resetsAt == 0 {
+		if toFull > maxQuotaForecastSec {
+			return "", ""
+		}
 		return "At this pace: hits 100% in about " + human(time.Duration(toFull)*time.Second), "warn"
 	}
 	left := float64(resetsAt) - now
@@ -302,7 +313,7 @@ func quotaForecast(window string, hist []store.QuotaSample, resetsAt int64, leve
 		return fmt.Sprintf("At this pace: hits 100%% in about %s, %s before it resets",
 			human(time.Duration(toFull)*time.Second), human(time.Duration(left-toFull)*time.Second)), "crit"
 	}
-	at := last.UsedPercent + rate*left
+	at := cur + rate*left
 	return fmt.Sprintf("At this pace: about %.0f%% by the reset", at), level(at)
 }
 
@@ -348,19 +359,23 @@ func (s *Server) spendForecast(days []store.DayTotal, basis int, balance *float6
 	f.MonthTotal = f.SpentMonth + f.Rate*float64(daysInMonth-now.Day())
 	f.MonthName = now.Format("January")
 
+	const maxForecastDays = 3650
 	var parts []string
-	if balance != nil && f.Rate > 0 {
-		f.HasBalance = true
-		f.BalanceDays = *balance / f.Rate
-		f.BalanceDate = shortDate(now.Add(time.Duration(f.BalanceDays * 24 * float64(time.Hour))))
-		f.BalanceLvl = "text"
-		switch {
-		case f.BalanceDays < 14:
-			f.BalanceLvl = "crit"
-		case f.BalanceDays < 30:
-			f.BalanceLvl = "warn"
+	if balance != nil && *balance > 0 && f.Rate > 0 {
+		days := *balance / f.Rate
+		if days <= maxForecastDays {
+			f.HasBalance = true
+			f.BalanceDays = days
+			f.BalanceDate = shortDate(now.Add(time.Duration(days * 24 * float64(time.Hour))))
+			f.BalanceLvl = "text"
+			switch {
+			case f.BalanceDays < 14:
+				f.BalanceLvl = "crit"
+			case f.BalanceDays < 30:
+				f.BalanceLvl = "warn"
+			}
+			parts = append(parts, "balance lasts to ~"+f.BalanceDate)
 		}
-		parts = append(parts, "balance lasts to ~"+f.BalanceDate)
 	}
 	for _, q := range quotas {
 		m := dollarsOf.FindStringSubmatch(q.Detail)
@@ -371,12 +386,17 @@ func (s *Server) spendForecast(days []store.DayTotal, basis int, balance *float6
 		limit, _ := strconv.ParseFloat(m[2], 64)
 		f.HasLimit = true
 		f.LimitLeft = math.Max(0, limit-used)
-		f.LimitDays = f.LimitLeft / f.Rate
-		hit := now.Add(time.Duration(f.LimitDays * 24 * float64(time.Hour)))
-		f.LimitDate = shortDate(hit)
-		f.LimitHits = q.ResetsAt == 0 || hit.Unix() < q.ResetsAt
+		days := f.LimitLeft / f.Rate
+		f.LimitDays = days
 		if q.ResetsAt > 0 {
-			f.LimitReset = shortDate(time.Unix(q.ResetsAt, 0))
+			f.LimitReset = shortDate(time.Unix(q.ResetsAt, 0).UTC())
+		}
+		if days > maxForecastDays {
+			f.LimitHits = false
+		} else {
+			hit := now.Add(time.Duration(days * float64(24*time.Hour)))
+			f.LimitDate = shortDate(hit)
+			f.LimitHits = q.ResetsAt == 0 || hit.Unix() < q.ResetsAt
 		}
 		if f.LimitHits {
 			parts = append([]string{"limit hit ~" + f.LimitDate}, parts...)
@@ -399,7 +419,7 @@ func shortDate(t time.Time) string {
 // ---- charts ----
 
 // dayBars renders daily bars as heights relative to the busiest day.
-func dayBars(days []store.DayTotal, money bool, _ string) []bar {
+func dayBars(days []store.DayTotal, money bool) []bar {
 	val := func(d store.DayTotal) float64 {
 		if money {
 			return d.USD
