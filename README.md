@@ -79,17 +79,22 @@ own theme and password, but can't add, refresh or delete accounts or change site
 ### Exposing it publicly (Cloudflare Tunnel, Caddy, Traefik, …)
 
 - Stored API keys and OAuth tokens are never sent to the browser; pages only show usage numbers.
-- Set `TRACKER_TRUST_PROXY=true` so sign-in rate limiting sees the real client IP (`CF-Connecting-IP`,
-  `X-Real-IP` or `X-Forwarded-For`) instead of the proxy's. Only set it when the port isn't reachable
-  directly, since otherwise clients could fake those headers.
+- Set `TRACKER_TRUST_PROXY=true` so sign-in rate limiting sees the real client IP instead of the proxy's.
+  By default it uses the rightmost `X-Forwarded-For` hop (Caddy, Traefik, nginx). For Cloudflare Tunnel or
+  another proxy that sets a dedicated single-IP header, set `TRACKER_PROXY_HEADER=CF-Connecting-IP` (or the
+  header your proxy sets). Only enable `TRACKER_TRUST_PROXY` when the port isn't reachable directly, since
+  otherwise clients could spoof those headers.
 - Set `TRACKER_PUBLIC_URL=https://usage.example.com` so session cookies are marked `Secure`.
 - After 5 wrong passwords from an address, sign-in from it pauses for 15 minutes. Pages send a strict
   Content-Security-Policy, can't be framed, and forms reject cross-site requests. See [SECURITY.md](SECURITY.md).
 
 ### Updating and backups
 
-`docker compose pull && docker compose up -d`. Everything lives in the data volume: `tracker.db` and
-`secret.key`. Back up both, and keep them private: together they decrypt your stored credentials.
+`docker compose pull && docker compose up -d`. Everything lives in the data volume: `tracker.db`, plus
+`secret.key` (when `TRACKER_SECRET_KEY` is unset) or `secret.salt` (when `TRACKER_SECRET_KEY` is set). Back up
+`tracker.db` and the key file or passphrase, and keep them private: together they decrypt your stored
+credentials. If you use `TRACKER_SECRET_KEY`, `AUT2` ciphertexts embed their salt, so they remain decryptable
+with the passphrase alone even if `secret.salt` is absent.
 
 ## Configuration
 
@@ -103,8 +108,9 @@ Everything else is in the Settings page. These environment variables cover start
 | `TRACKER_USERNAME` | `admin` | Username for that first admin |
 | `TRACKER_POLL_INTERVAL` | `10m` | How often accounts are checked (min `1m`). Once an admin saves an interval in Settings, that wins. |
 | `TRACKER_PUBLIC_URL` | *(from request)* | Public base URL: used in push setup instructions, and `https://` marks cookies `Secure` |
-| `TRACKER_TRUST_PROXY` | `false` | Trust `CF-Connecting-IP` / `X-Forwarded-*` from a reverse proxy |
-| `TRACKER_SECRET_KEY` | *(none)* | Passphrase for encrypting credentials. If unset, a random key is written to `$TRACKER_DATA_DIR/secret.key`. |
+| `TRACKER_TRUST_PROXY` | `false` | Trust `TRACKER_PROXY_HEADER` or the rightmost `X-Forwarded-For` hop (and `X-Forwarded-Proto`) from a reverse proxy |
+| `TRACKER_PROXY_HEADER` | *(none)* | Optional single-IP client header when `TRACKER_TRUST_PROXY=true` (e.g. `CF-Connecting-IP` for Cloudflare Tunnel). Leave unset for Caddy/Traefik/nginx to use the rightmost `X-Forwarded-For` hop. |
+| `TRACKER_SECRET_KEY` | *(none)* | Passphrase for encrypting credentials using PBKDF2-SHA256 (600,000 rounds) and `$TRACKER_DATA_DIR/secret.salt` (embedded per `AUT2` ciphertext, so data stays decryptable with the passphrase even if `secret.salt` is absent). If unset, a random key is written to `$TRACKER_DATA_DIR/secret.key`. |
 | `MUSE_INGEST_TOKEN` | *(none)* | Bearer token for Muse's usage pushes to `POST /api/usage/muse`. Unset disables the endpoint. Generate with `openssl rand -hex 32`. |
 
 ## Adding accounts

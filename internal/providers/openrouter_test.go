@@ -103,6 +103,17 @@ func TestOpenRouterUnauthorizedFallback(t *testing.T) {
 	}
 }
 
+func TestOpenRouterClearsFreeTierWhenUpgraded(t *testing.T) {
+	fakeOpenRouter(t, false)
+	res, err := openRouter{}.Fetch(context.Background(), &core.Credentials{APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.ClearPlan || res.Plan != "" {
+		t.Fatalf("expected ClearPlan=true and Plan=\"\", got ClearPlan=%v Plan=%q", res.ClearPlan, res.Plan)
+	}
+}
+
 func TestNextReset(t *testing.T) {
 	wed := time.Date(2026, 11, 11, 15, 0, 0, 0, time.UTC) // a Wednesday
 	if got := time.Unix(nextReset("weekly", wed), 0).UTC(); got != time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC) {

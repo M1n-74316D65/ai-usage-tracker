@@ -408,12 +408,7 @@ func (s *Server) accountsList(w http.ResponseWriter, r *http.Request) {
 	}
 	var views []accountView
 	for _, a := range accounts {
-		v, err := s.buildView(a, viewOpts{days: 30})
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		views = append(views, v)
+		views = append(views, accountMeta(a))
 	}
 	s.render(w, r, "accounts", "Accounts", "accounts", map[string]any{"Accounts": views, "CanEdit": me(r).IsAdmin()})
 }
@@ -502,11 +497,7 @@ func (s *Server) accountDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	days, err := s.st.DailyTotals(a.ID, 30)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+	days := v.daily[max(0, len(v.daily)-30):]
 	var tok30, req30 int64
 	for _, d := range days {
 		tok30 += d.Tokens()
@@ -736,7 +727,7 @@ func (s *Server) pollAccount(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) refreshAll(w http.ResponseWriter, r *http.Request) {
-	go s.pl.PollAll(context.WithoutCancel(r.Context()))
+	s.pl.TriggerPollAll(s.ctx)
 	http.Redirect(w, r, "/?ok=refreshing", http.StatusSeeOther)
 }
 
@@ -798,7 +789,7 @@ func (s *Server) apiAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 	out := make([]apiAccount, 0, len(accounts))
 	for _, a := range accounts {
-		v, err := s.buildView(a, viewOpts{days: 30})
+		v, err := s.buildView(a, viewOpts{days: 30, skipCharts: true})
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return

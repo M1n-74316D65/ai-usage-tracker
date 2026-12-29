@@ -77,7 +77,7 @@ func (s *Server) settingsData(r *http.Request) (settingsPage, error) {
 		return p, err
 	}
 	for _, a := range accounts {
-		v, _ := s.buildView(a, viewOpts{days: 7})
+		v := accountMeta(a)
 		p.Accounts = append(p.Accounts, accountToggle{ID: a.ID, Name: a.Name, Provider: v.ProviderLabel,
 			Badge: v.Badge, Initials: v.Initials, Shown: !u.Prefs.IsHidden(a.ID)})
 	}

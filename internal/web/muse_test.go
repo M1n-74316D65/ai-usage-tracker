@@ -142,7 +142,7 @@ func TestMuseIngest(t *testing.T) {
 		}
 	}
 	acct := e.do("GET", fmt.Sprintf("/accounts/%d", a.ID), "10.0.0.1", c, nil).Body.String()
-	for _, want := range []string{"Limit windows", "Last push", "Additional tokens"} {
+	for _, want := range []string{"Limit windows", "Last push", "Additional tokens", "Details", "Pushed by Muse with MUSE_INGEST_TOKEN", "when Muse pushes a snapshot"} {
 		if !strings.Contains(acct, want) {
 			t.Errorf("account page missing %q", want)
 		}

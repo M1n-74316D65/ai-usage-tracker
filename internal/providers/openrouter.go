@@ -127,6 +127,8 @@ func (o openRouter) keyInfo(ctx context.Context, key string, res *core.Result) e
 	res.Costs = append(res.Costs, core.DailyCost{Day: dayOf(time.Now()), USD: r.Data.UsageDaily})
 	if r.Data.IsFreeTier {
 		res.Plan = "free tier"
+	} else {
+		res.ClearPlan = true
 	}
 	if d := r.Data; d.Limit != nil && *d.Limit > 0 && d.LimitRemaining != nil {
 		used := *d.Limit - *d.LimitRemaining

@@ -134,6 +134,12 @@ func TestPagesRender(t *testing.T) {
 			t.Errorf("account page missing %q", want)
 		}
 	}
+	subBody := e.do("GET", fmt.Sprintf("/accounts/%d", sub), "10.0.0.1", c, nil).Body.String()
+	for _, want := range []string{"Details", "Subscription sign-in (OAuth)"} {
+		if !strings.Contains(subBody, want) {
+			t.Errorf("subscription account page missing %q", want)
+		}
+	}
 	if !strings.Contains(e.do("GET", "/", "10.0.0.1", c, nil).Body.String(), "At this pace") {
 		t.Error("dashboard missing forecast note")
 	}
@@ -238,6 +244,73 @@ func TestAPITokenAndLogout(t *testing.T) {
 	e.do("POST", "/logout", "10.0.0.1", c, url.Values{})
 	if w := e.do("GET", "/", "10.0.0.1", c, nil); w.Code != http.StatusSeeOther {
 		t.Errorf("session still valid after logout: %d", w.Code)
+	}
+}
+
+func TestAPIAccountsFields(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	sub, api, push := e.seed()
+	c := e.login("admin", "correct horse", "10.0.0.1")
+	w := e.do("GET", "/api/accounts", "10.0.0.1", c, nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /api/accounts: %d %s", w.Code, w.Body.String())
+	}
+	var got []apiAccount
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode /api/accounts: %v", err)
+	}
+	byID := map[int64]apiAccount{}
+	for _, a := range got {
+		byID[a.ID] = a
+	}
+
+	subAcct, ok := byID[sub]
+	if !ok {
+		t.Fatalf("missing sub account %d", sub)
+	}
+	if subAcct.Plan != "max" || len(subAcct.Quotas) != 2 {
+		t.Fatalf("sub account = %+v", subAcct)
+	}
+	qByWin := map[string]float64{}
+	for _, q := range subAcct.Quotas {
+		qByWin[q.Window] = q.UsedPercent
+	}
+	if qByWin["5h"] != 82 || qByWin["7d"] != 41 {
+		t.Fatalf("sub quotas = %+v", subAcct.Quotas)
+	}
+	if subAcct.CostToday != nil || subAcct.Cost30d != nil || subAcct.Tokens30d != nil {
+		t.Fatalf("sub account should omit spend/token fields: %+v", subAcct)
+	}
+
+	apiAcct, ok := byID[api]
+	if !ok {
+		t.Fatalf("missing api account %d", api)
+	}
+	if apiAcct.CostToday == nil || *apiAcct.CostToday != 1.5 {
+		t.Fatalf("api cost_today_usd = %v, want 1.5", apiAcct.CostToday)
+	}
+	if apiAcct.Cost30d == nil || *apiAcct.Cost30d != 105.0 {
+		t.Fatalf("api cost_30d_usd = %v, want 105.0", apiAcct.Cost30d)
+	}
+	if apiAcct.Tokens30d == nil || *apiAcct.Tokens30d != 39000 {
+		t.Fatalf("api tokens_30d = %v, want 39000", apiAcct.Tokens30d)
+	}
+	if apiAcct.Balance == nil || *apiAcct.Balance != 61.8 {
+		t.Fatalf("api balance_usd = %v, want 61.8", apiAcct.Balance)
+	}
+	if len(apiAcct.Quotas) != 1 || apiAcct.Quotas[0].Window != "key limit (monthly)" || apiAcct.Quotas[0].UsedPercent != 62 {
+		t.Fatalf("api quotas = %+v", apiAcct.Quotas)
+	}
+
+	pushAcct, ok := byID[push]
+	if !ok {
+		t.Fatalf("missing push account %d", push)
+	}
+	if pushAcct.LastError != "token expired" {
+		t.Fatalf("push last_error = %q, want %q", pushAcct.LastError, "token expired")
+	}
+	if pushAcct.CostToday == nil || *pushAcct.CostToday != 0 || pushAcct.Cost30d == nil || *pushAcct.Cost30d != 0 || pushAcct.Tokens30d == nil || *pushAcct.Tokens30d != 5 {
+		t.Fatalf("push totals = today:%v 30d:%v tok:%v", pushAcct.CostToday, pushAcct.Cost30d, pushAcct.Tokens30d)
 	}
 }
 

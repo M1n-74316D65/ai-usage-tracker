@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -93,6 +94,7 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	migrateLegacySecrets(st, box)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -110,10 +112,17 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	go pl.Run(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		pl.Run(ctx)
+	}()
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 
+	shutdownDone := make(chan struct{})
 	go func() {
+		defer close(shutdownDone)
 		<-ctx.Done()
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -121,10 +130,47 @@ func run() error {
 	}()
 
 	slog.Info("listening", "version", version, "addr", addr, "data", dataDir, "poll_interval", interval)
-	if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+	err = srv.ListenAndServe()
+	stop()
+	<-shutdownDone
+	wg.Wait()
+	if !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
 	return nil
+}
+
+// migrateLegacySecrets upgrades any account secrets encrypted with the legacy
+// raw SHA-256 TRACKER_SECRET_KEY derivation to the PBKDF2-SHA256 AUT2 format.
+func migrateLegacySecrets(st *store.Store, box *secrets.Box) {
+	accounts, err := st.ListAccounts()
+	if err != nil {
+		slog.Warn("list accounts for secret migration", "err", err)
+		return
+	}
+	migrated := 0
+	for _, a := range accounts {
+		if len(a.Secret) == 0 {
+			continue
+		}
+		plain, legacy, err := box.OpenWithStatus(a.Secret)
+		if err != nil || !legacy {
+			continue
+		}
+		sealed, err := box.Seal(plain)
+		if err != nil {
+			slog.Warn("re-seal legacy secret", "account_id", a.ID, "err", err)
+			continue
+		}
+		if err := st.UpdateSecret(a.ID, sealed); err != nil {
+			slog.Warn("update migrated secret", "account_id", a.ID, "err", err)
+			continue
+		}
+		migrated++
+	}
+	if migrated > 0 {
+		slog.Info("migrated legacy secrets to PBKDF2-SHA256 format", "count", migrated)
+	}
 }
 
 // healthcheck probes the server's /healthz on the configured port, for
