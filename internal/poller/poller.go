@@ -18,17 +18,47 @@ import (
 )
 
 type Poller struct {
-	st       *store.Store
-	box      *secrets.Box
-	mu       sync.Mutex // serializes polls so token refreshes never race
-	interval atomic.Int64
-	changed  chan struct{}
+	st          *store.Store
+	box         *secrets.Box
+	locksMu     sync.Mutex
+	locks       map[int64]*sync.Mutex // serializes polls per account so token refreshes never race
+	sweeping    atomic.Bool
+	getProvider func(string) (providers.Provider, bool) // defaults to providers.Get; overridden in tests
+	interval    atomic.Int64
+	changed     chan struct{}
 }
 
 func New(st *store.Store, box *secrets.Box, interval time.Duration) *Poller {
-	p := &Poller{st: st, box: box, changed: make(chan struct{}, 1)}
+	p := &Poller{
+		st:          st,
+		box:         box,
+		locks:       map[int64]*sync.Mutex{},
+		getProvider: providers.Get,
+		changed:     make(chan struct{}, 1),
+	}
 	p.interval.Store(int64(interval))
 	return p
+}
+
+func (p *Poller) lockFor(id int64) *sync.Mutex {
+	p.locksMu.Lock()
+	defer p.locksMu.Unlock()
+	if p.locks == nil {
+		p.locks = map[int64]*sync.Mutex{}
+	}
+	mu := p.locks[id]
+	if mu == nil {
+		mu = &sync.Mutex{}
+		p.locks[id] = mu
+	}
+	return mu
+}
+
+func (p *Poller) provider(id string) (providers.Provider, bool) {
+	if p.getProvider != nil {
+		return p.getProvider(id)
+	}
+	return providers.Get(id)
 }
 
 // Interval is the time between automatic checks.
@@ -63,6 +93,19 @@ func (p *Poller) Run(ctx context.Context) {
 	}
 }
 
+// TriggerPollAll starts a background PollAll sweep if none is already running.
+// It returns false when a sweep is already in progress.
+func (p *Poller) TriggerPollAll(ctx context.Context) bool {
+	if !p.sweeping.CompareAndSwap(false, true) {
+		return false
+	}
+	go func() {
+		defer p.sweeping.Store(false)
+		p.PollAll(ctx)
+	}()
+	return true
+}
+
 func (p *Poller) PollAll(ctx context.Context) {
 	accounts, err := p.st.ListAccounts()
 	if err != nil {
@@ -73,7 +116,7 @@ func (p *Poller) PollAll(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		if prov, ok := providers.Get(a.Provider); ok && (prov.Kind() == providers.KindPush || prov.Kind() == providers.KindSnapshot) {
+		if prov, ok := p.provider(a.Provider); ok && (prov.Kind() == providers.KindPush || prov.Kind() == providers.KindSnapshot) {
 			continue // fed by /api/ingest or a provider push endpoint, nothing to poll
 		}
 		if err := p.Poll(ctx, a.ID); err != nil {
@@ -84,14 +127,18 @@ func (p *Poller) PollAll(ctx context.Context) {
 
 // Poll fetches one account now and records the outcome on the account.
 func (p *Poller) Poll(ctx context.Context, id int64) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	lock := p.lockFor(id)
+	lock.Lock()
+	defer lock.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 
 	a, err := p.st.GetAccount(id)
 	if err != nil {
 		return err
 	}
-	if prov, ok := providers.Get(a.Provider); ok && (prov.Kind() == providers.KindPush || prov.Kind() == providers.KindSnapshot) {
+	if prov, ok := p.provider(a.Provider); ok && (prov.Kind() == providers.KindPush || prov.Kind() == providers.KindSnapshot) {
 		return nil
 	}
 	err = p.poll(ctx, a)
@@ -102,7 +149,7 @@ func (p *Poller) Poll(ctx context.Context, id int64) error {
 }
 
 func (p *Poller) poll(ctx context.Context, a store.Account) error {
-	prov, ok := providers.Get(a.Provider)
+	prov, ok := p.provider(a.Provider)
 	if !ok {
 		return fmt.Errorf("unknown provider %q", a.Provider)
 	}
