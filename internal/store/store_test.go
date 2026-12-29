@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -154,5 +155,92 @@ func TestMuseSnapshotAppendAndMerge(t *testing.T) {
 	}
 	if quotas, _ := st.LatestQuotas(id); len(quotas) != 0 {
 		t.Error("muse snapshots were not removed with the account")
+	}
+}
+
+func TestOpenSpecialPathChars(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "a#b?c")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "t.db")
+	st, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.CreateAccount("special", "anthropic-api", []byte("k"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetAccount(id)
+	if err != nil || got.Name != "special" {
+		t.Fatalf("GetAccount = %+v, %v", got, err)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected database file at %q: %v", dbPath, err)
+	}
+}
+
+func TestNoRedundantMuseIndex(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var n int
+	if err := st.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='muse_snapshots_idx'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 {
+		t.Errorf("expected muse_snapshots_idx to be absent, got count %d", n)
+	}
+}
+
+func TestModelTotalsExcludesFutureDays(t *testing.T) {
+	st, err := Open(filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	id, err := st.CreateAccount("a", "anthropic-api", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	today := now.Format(time.DateOnly)
+	tomorrow := now.AddDate(0, 0, 1).Format(time.DateOnly)
+	res := &core.Result{
+		Usage: []core.DailyUsage{
+			{Day: today, Model: "today-model", Input: 10, Output: 5, Requests: 1},
+			{Day: tomorrow, Model: "future-model", Input: 100, Output: 50, Requests: 2},
+		},
+	}
+	if err := st.SaveResult(id, res); err != nil {
+		t.Fatal(err)
+	}
+	models, err := st.ModelTotals(id, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(models) != 1 || models[0].Model != "today-model" || models[0].Tokens() != 15 {
+		t.Errorf("ModelTotals(30) = %+v, want only today-model (15 tokens)", models)
+	}
+	daily, err := st.DailyTotals(id, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum int64
+	for _, d := range daily {
+		sum += d.Tokens()
+	}
+	if sum != 15 {
+		t.Errorf("DailyTotals(30) token sum = %d, want 15", sum)
+	}
+	if got, err := st.DailyTotals(id, 0); err != nil || len(got) != 0 {
+		t.Errorf("DailyTotals(0) = %+v, %v; want empty slice, nil", got, err)
+	}
+	if got, err := st.ModelTotals(id, 0); err != nil || len(got) != 0 {
+		t.Errorf("ModelTotals(0) = %+v, %v; want empty slice, nil", got, err)
 	}
 }

@@ -4,11 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
+
+	"github.com/Dukko/ai-usage-tracker/internal/core"
 
 	_ "modernc.org/sqlite"
 )
@@ -52,7 +53,7 @@ func ReadOpenCode(ctx context.Context, path string, days int) ([]Row, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("opencode database: %w", err)
 	}
-	dsn := (&url.URL{Scheme: "file", Path: path, RawQuery: "mode=ro&_pragma=busy_timeout(5000)"}).String()
+	dsn := core.SQLiteURI(path, "mode=ro&_pragma=busy_timeout(5000)")
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -87,12 +88,12 @@ func ReadOpenCode(ctx context.Context, path string, days int) ([]Row, error) {
 			return nil, err
 		}
 		day := time.UnixMilli(ms).UTC().Format(time.DateOnly)
+		if model == "" {
+			model = "unknown"
+		}
 		name := model
 		if provider != "" {
 			name = provider + "/" + model
-		}
-		if name == "" {
-			name = "unknown"
 		}
 		k := [2]string{day, name}
 		r := agg[k]

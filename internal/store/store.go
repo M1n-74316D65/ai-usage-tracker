@@ -60,7 +60,6 @@ CREATE TABLE IF NOT EXISTS muse_snapshots (
 	received_at                  INTEGER NOT NULL,
 	PRIMARY KEY (account_id, recorded_at)
 );
-CREATE INDEX IF NOT EXISTS muse_snapshots_idx ON muse_snapshots(account_id, recorded_at);
 `
 
 type Store struct {
@@ -69,7 +68,7 @@ type Store struct {
 }
 
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)")
+	db, err := sql.Open("sqlite", core.SQLiteURI(path, "_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"))
 	if err != nil {
 		return nil, err
 	}
@@ -109,6 +108,9 @@ func (s *Store) migrate() error {
 				return err
 			}
 		}
+	}
+	if _, err := s.db.Exec(`DROP INDEX IF EXISTS muse_snapshots_idx`); err != nil {
+		return err
 	}
 	return nil
 }
@@ -477,6 +479,9 @@ func (d DayTotal) Tokens() int64 { return d.Input + d.Output + d.CacheRead + d.C
 
 // DailyTotals returns one row per day for the last n days (oldest first), zero-filled.
 func (s *Store) DailyTotals(id int64, days int) ([]DayTotal, error) {
+	if days <= 0 {
+		return nil, nil
+	}
 	today := time.Now().UTC().Truncate(24 * time.Hour)
 	start := today.AddDate(0, 0, -(days - 1))
 	byDay := make(map[string]*DayTotal, days)
@@ -533,10 +538,15 @@ type ModelTotal struct {
 func (m ModelTotal) Tokens() int64 { return m.Input + m.Output + m.CacheRead + m.CacheWrite }
 
 func (s *Store) ModelTotals(id int64, days int) ([]ModelTotal, error) {
-	since := time.Now().UTC().AddDate(0, 0, -(days - 1)).Format(time.DateOnly)
+	if days <= 0 {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	since := now.AddDate(0, 0, -(days - 1)).Format(time.DateOnly)
+	today := now.Format(time.DateOnly)
 	rows, err := s.db.Query(`SELECT model, SUM(input), SUM(output), SUM(cache_read), SUM(cache_write), SUM(requests)
-		FROM daily_usage WHERE account_id = ? AND day >= ? GROUP BY model
-		ORDER BY SUM(input + output + cache_read + cache_write) DESC`, id, since)
+		FROM daily_usage WHERE account_id = ? AND day >= ? AND day <= ? GROUP BY model
+		ORDER BY SUM(input + output + cache_read + cache_write) DESC`, id, since, today)
 	if err != nil {
 		return nil, err
 	}

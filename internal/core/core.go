@@ -1,7 +1,27 @@
 // Package core holds the types shared by providers, storage and the web UI.
 package core
 
-import "fmt"
+import (
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+)
+
+// SQLiteURI builds a properly escaped file: URI for modernc.org/sqlite.
+// Relative paths omit the host component; Windows drive letters get a leading slash.
+func SQLiteURI(path, rawQuery string) string {
+	p := strings.ReplaceAll(filepath.ToSlash(path), "\\", "/")
+	if len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z')) {
+		p = "/" + p
+	}
+	return (&url.URL{
+		Scheme:   "file",
+		OmitHost: !strings.HasPrefix(p, "/"),
+		Path:     p,
+		RawQuery: rawQuery,
+	}).String()
+}
 
 // Credentials is everything needed to talk to a provider for one account.
 // It is stored encrypted at rest as JSON.
