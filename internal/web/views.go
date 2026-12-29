@@ -56,6 +56,7 @@ type accountView struct {
 	Bars          []bar
 	Forecast      *spendForecast
 	NeedsAction   bool
+	daily         []store.DayTotal
 }
 
 // providerStyle gives each service a recognizable badge.
@@ -116,19 +117,15 @@ func (s *Server) level(pct float64) string {
 }
 
 type viewOpts struct {
-	days   int  // chart range
-	detail bool // account page: longer history and charts
-	basis  int  // forecast averaging window
+	days       int  // chart range
+	detail     bool // account page: longer history and charts
+	basis      int  // forecast averaging window
+	skipCharts bool // skip quota history, sparklines, bars and forecasts
 }
 
-func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
-	if o.days <= 0 {
-		o.days = 30
-	}
-	if o.basis <= 0 {
-		o.basis = 7
-	}
-	v := accountView{Account: a, ProviderLabel: a.Provider, Kind: "api", RangeDays: o.days}
+// accountMeta fills account metadata strictly in memory with no database queries.
+func accountMeta(a store.Account) accountView {
+	v := accountView{Account: a, ProviderLabel: a.Provider, Kind: "api"}
 	color, initials := providerStyle(a.Provider)
 	v.Badge, v.Initials = template.CSS("background:"+color), initials
 	if prov, ok := providers.Get(a.Provider); ok {
@@ -143,6 +140,18 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 		}
 	}
 	v.NeedsAction = a.LastError != ""
+	return v
+}
+
+func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
+	if o.days <= 0 {
+		o.days = 30
+	}
+	if o.basis <= 0 {
+		o.basis = 7
+	}
+	v := accountMeta(a)
+	v.RangeDays = o.days
 
 	quotas, err := s.st.LatestQuotas(a.ID)
 	if err != nil {
@@ -162,21 +171,23 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 		if qv.Level == "crit" {
 			v.NeedsAction = true
 		}
-		hist, err := s.st.QuotaHistory(a.ID, q.Window, time.Now().AddDate(0, 0, -histDays))
-		if err != nil {
-			return v, err
-		}
-		for _, h := range hist {
-			qv.Peak = math.Max(qv.Peak, h.UsedPercent)
-		}
-		qv.Forecast, qv.FcLevel = quotaForecast(q.Window, hist, q.ResetsAt, s.level)
-		if o.detail {
-			qv.Chart = s.windowChart(hist, qv.Label)
-		} else if q.ResetsAt > sparkFrom && len(hist) > 1 {
-			// The card sparkline follows the longest window (furthest reset).
-			sparkFrom = q.ResetsAt
-			v.Spark = sparkline(downsample(percents(hist), 120), 100)
-			v.SparkLabel = qv.Label + " use, last 7 days"
+		if !o.skipCharts {
+			hist, err := s.st.QuotaHistory(a.ID, q.Window, time.Now().AddDate(0, 0, -histDays))
+			if err != nil {
+				return v, err
+			}
+			for _, h := range hist {
+				qv.Peak = math.Max(qv.Peak, h.UsedPercent)
+			}
+			qv.Forecast, qv.FcLevel = quotaForecast(q.Window, hist, q.ResetsAt, s.level)
+			if o.detail {
+				qv.Chart = s.windowChart(hist, qv.Label)
+			} else if q.ResetsAt > sparkFrom && len(hist) > 1 {
+				// The card sparkline follows the longest window (furthest reset).
+				sparkFrom = q.ResetsAt
+				v.Spark = sparkline(downsample(percents(hist), 120), 100)
+				v.SparkLabel = qv.Label + " use, last 7 days"
+			}
 		}
 		v.Quotas = append(v.Quotas, qv)
 	}
@@ -198,11 +209,14 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 		v.TokensRange += d.Tokens()
 	}
 	v.CostToday = days[len(days)-1].USD
-	if !o.detail {
-		v.Bars = dayBars(shown, v.AnyCost)
-	}
-	if v.AnyCost {
-		v.Forecast = s.spendForecast(days, o.basis, a.Balance, v.Quotas)
+	if !o.skipCharts {
+		v.daily = days
+		if !o.detail {
+			v.Bars = dayBars(shown, v.AnyCost)
+		}
+		if v.AnyCost {
+			v.Forecast = s.spendForecast(days, o.basis, a.Balance, v.Quotas)
+		}
 	}
 	return v, nil
 }

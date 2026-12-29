@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"html/template"
 	"strings"
 	"testing"
 	"time"
@@ -186,5 +187,150 @@ func TestBuildViewFetches31DaysAndDayBarsSignature(t *testing.T) {
 	}
 	if bars := dayBars([]store.DayTotal{{Day: day31, USD: 50}}, true); len(bars) != 1 {
 		t.Fatalf("dayBars returned %d bars, want 1", len(bars))
+	}
+}
+
+func TestAccountMetaNoDBQueries(t *testing.T) {
+	cases := []struct {
+		provider   string
+		lastErr    string
+		wantLabel  string
+		wantKind   string
+		wantOAuth  bool
+		wantSub    bool
+		wantPush   bool
+		wantSnap   bool
+		wantBadge  template.CSS
+		wantInit   string
+		wantAction bool
+	}{
+		{"claude-sub", "", "Claude subscription", "sub", true, true, false, false, "background:#B4532A", "Cl", false},
+		{"openai-api", "bad key", "OpenAI API", "api", false, false, false, false, "background:#1F6F5C", "OA", true},
+		{"opencode", "", "OpenCode (local sessions)", "push", false, false, true, false, "background:#2563EB", "OC", false},
+		{"muse", "stale", "Muse", "sub", false, true, true, true, "background:#6D28D9", "Mu", true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.provider, func(t *testing.T) {
+			v := accountMeta(store.Account{Name: tc.provider, Provider: tc.provider, LastError: tc.lastErr})
+			if v.ProviderLabel != tc.wantLabel || v.Kind != tc.wantKind ||
+				v.IsOAuth != tc.wantOAuth || v.IsSub != tc.wantSub ||
+				v.IsPush != tc.wantPush || v.IsSnapshot != tc.wantSnap ||
+				v.Badge != tc.wantBadge || v.Initials != tc.wantInit ||
+				v.NeedsAction != tc.wantAction {
+				t.Fatalf("accountMeta(%s) = %+v", tc.provider, v)
+			}
+		})
+	}
+}
+
+func TestBuildViewSkipChartsAndDaily(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	subID, apiID, _ := e.seed()
+	sub, err := e.st.GetAccount(subID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := e.st.GetAccount(apiID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{st: e.st}
+	set, err := e.st.GetSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.set.Store(&set)
+
+	v, err := s.buildView(api, viewOpts{days: 30, skipCharts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v.Quotas) != 1 {
+		t.Fatalf("api quotas len = %d, want 1", len(v.Quotas))
+	}
+	if v.Quotas[0].Peak != 0 || v.Quotas[0].Forecast != "" || v.Quotas[0].FcLevel != "" || v.Quotas[0].Chart != "" {
+		t.Fatalf("skipCharts populated quota history/chart fields: %+v", v.Quotas[0])
+	}
+	if v.Spark != "" || v.SparkLabel != "" || v.Bars != nil || v.Forecast != nil || v.daily != nil {
+		t.Fatalf("skipCharts populated chart/forecast/daily fields: spark=%q bars=%d fc=%v daily=%d",
+			v.Spark, len(v.Bars), v.Forecast, len(v.daily))
+	}
+	if !v.AnyCost || v.CostToday <= 0 || v.CostRange <= 0 || v.TokensRange <= 0 {
+		t.Fatalf("skipCharts dropped summary totals: any=%v today=%v range=%v tok=%d",
+			v.AnyCost, v.CostToday, v.CostRange, v.TokensRange)
+	}
+
+	sv, err := s.buildView(sub, viewOpts{days: 30, skipCharts: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sv.Quotas) != 2 {
+		t.Fatalf("sub quotas len = %d, want 2", len(sv.Quotas))
+	}
+	for _, q := range sv.Quotas {
+		if q.Peak != 0 || q.Forecast != "" || q.Chart != "" {
+			t.Fatalf("skipCharts populated sub quota chart fields: %+v", q)
+		}
+	}
+	if sv.Spark != "" || sv.SparkLabel != "" {
+		t.Fatalf("skipCharts populated sub sparkline: %q %q", sv.Spark, sv.SparkLabel)
+	}
+
+	dv, err := s.buildView(api, viewOpts{days: 30, detail: true, basis: 7})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dv.daily) != 31 {
+		t.Fatalf("detail buildView daily len = %d, want 31", len(dv.daily))
+	}
+	if dv.Forecast == nil {
+		t.Fatal("detail buildView Forecast is nil")
+	}
+	if dv.Quotas[0].Peak <= 0 || dv.Quotas[0].Chart == "" {
+		t.Fatalf("detail buildView missing quota history/chart: %+v", dv.Quotas[0])
+	}
+}
+
+func TestAccountTemplateDetailsPanel(t *testing.T) {
+	const museToken = "test-muse-token"
+	e := newEnv(t, Config{AdminPassword: "correct horse", MuseToken: museToken})
+	subID, apiID, pushID := e.seed()
+
+	recorded := time.Now().UTC().Truncate(time.Second)
+	resets := recorded.Add(5 * 24 * time.Hour)
+	payload := fmt.Sprintf(`{"source":"muse","recorded_at":%q,"plan":"free",
+		"weekly_limit":{"percent_used":12,"resets_at":%q}}`,
+		recorded.Format(time.RFC3339), resets.Format(time.RFC3339))
+	if w := musePost(t, e, museToken, payload); w.Code != 201 {
+		t.Fatalf("muse push: %d %s", w.Code, w.Body.String())
+	}
+	museAcct, err := e.st.FindAccountByProvider("muse")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := e.login("admin", "correct horse", "10.0.0.1")
+	for _, tc := range []struct {
+		name string
+		id   int64
+		want []string
+	}{
+		{"sub", subID, []string{"Details", "Claude subscription", "Subscription sign-in (OAuth)", "Checked", "Added"}},
+		{"muse", museAcct.ID, []string{"Details", "Muse", "Pushed by Muse with MUSE_INGEST_TOKEN", "when Muse pushes a snapshot", "Added"}},
+		{"api", apiID, []string{"Details", "OpenRouter", "API key", "Added"}},
+		{"push", pushID, []string{"Details", "OpenCode (local sessions)", "Push token, sent from your machine", "when your machine pushes", "Added"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := e.do("GET", fmt.Sprintf("/accounts/%d", tc.id), "10.0.0.1", c, nil)
+			if w.Code != 200 {
+				t.Fatalf("status %d: %s", w.Code, w.Body.String())
+			}
+			body := w.Body.String()
+			for _, want := range tc.want {
+				if !strings.Contains(body, want) {
+					t.Errorf("account %s page missing %q", tc.name, want)
+				}
+			}
+		})
 	}
 }

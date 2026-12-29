@@ -59,6 +59,7 @@
   {{else}}<p class="muted">No limit data yet.</p>{{end}}
   {{if .Quotas}}<p class="muted small">Dashed line: the {{.Warn}}% warning level from Settings. Forecasts assume you keep the average pace since each window began.</p>{{end}}
 </section>
+{{template "account-details" .}}
 {{else}}
 
 <section class="panel" id="chart" aria-labelledby="chart-h">
@@ -133,15 +134,7 @@
       {{range .Quotas}}{{template "quota" .}}{{end}}
     </section>
     {{end}}
-    <section class="panel" aria-labelledby="det-h">
-      <h2 id="det-h">Details</h2>
-      <dl class="details">
-        <dt>Service</dt><dd>{{.ProviderLabel}}</dd>
-        <dt>Connected with</dt><dd>{{.CredLabel}}</dd>
-        <dt>Checked</dt><dd>{{if .IsSnapshot}}when Muse pushes a snapshot{{else if .IsPush}}when your machine pushes{{else}}{{.Interval}}{{end}}</dd>
-        <dt>Added</dt><dd>{{date .CreatedAt}}</dd>
-      </dl>
-    </section>
+    {{template "account-details" .}}
   </aside>
 </div>
 
@@ -155,4 +148,16 @@
 </details>
 {{end}}
 {{end}}
+{{end}}
+
+{{define "account-details"}}
+<section class="panel" aria-labelledby="det-h">
+  <h2 id="det-h">Details</h2>
+  <dl class="details">
+    <dt>Service</dt><dd>{{.ProviderLabel}}</dd>
+    <dt>Connected with</dt><dd>{{.CredLabel}}</dd>
+    <dt>Checked</dt><dd>{{if .IsSnapshot}}when Muse pushes a snapshot{{else if .IsPush}}when your machine pushes{{else}}{{.Interval}}{{end}}</dd>
+    <dt>Added</dt><dd>{{date .CreatedAt}}</dd>
+  </dl>
+</section>
 {{end}}
