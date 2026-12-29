@@ -42,7 +42,7 @@ func (o openRouter) Fetch(ctx context.Context, c *core.Credentials) (*core.Resul
 	res := &core.Result{}
 
 	err := o.activity(ctx, c.APIKey, res)
-	if isUnauthorized(err) {
+	if isForbiddenOrUnauthorized(err) {
 		// Not a management key: fall back to what a regular key can see.
 		err = o.keyInfo(ctx, c.APIKey, res)
 	}

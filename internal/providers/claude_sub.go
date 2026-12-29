@@ -141,6 +141,7 @@ func (s claudeSub) refresh(ctx context.Context, c *core.Credentials) error {
 		return errors.New("refresh response had no access_token")
 	}
 	tr.apply(c)
+	c.Plan = ""
 	return nil
 }
 

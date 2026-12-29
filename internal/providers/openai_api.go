@@ -21,7 +21,7 @@ func (openaiAPI) Label() string   { return "OpenAI API" }
 func (openaiAPI) Kind() string    { return KindAPIKey }
 func (openaiAPI) KeyHint() string { return "Admin key: sk-admin-…" }
 
-const openaiBase = "https://api.openai.com"
+var openaiBase = envOr("OPENAI_API_URL", "https://api.openai.com")
 
 func (o openaiAPI) get(ctx context.Context, key, path string, q url.Values, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, openaiBase+path+"?"+q.Encode(), nil)
@@ -39,7 +39,7 @@ func (o openaiAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Result
 
 	usage := map[[2]string]*core.DailyUsage{}
 	page := ""
-	for {
+	for range maxReportPages {
 		q := url.Values{}
 		q.Set("start_time", startUnix)
 		q.Set("bucket_width", "1d")
@@ -78,13 +78,13 @@ func (o openaiAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Result
 					u = &core.DailyUsage{Day: day, Model: model}
 					usage[k] = u
 				}
-				u.Input += x.Input - x.Cached // input_tokens includes cached tokens
+				u.Input += max(0, x.Input-x.Cached) // input_tokens includes cached tokens
 				u.CacheRead += x.Cached
 				u.Output += x.Output
 				u.Requests += x.Requests
 			}
 		}
-		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" {
+		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" || *r.NextPage == page {
 			break
 		}
 		page = *r.NextPage
@@ -95,7 +95,7 @@ func (o openaiAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Result
 
 	costs := map[string]float64{}
 	page = ""
-	for {
+	for range maxReportPages {
 		q := url.Values{}
 		q.Set("start_time", startUnix)
 		q.Set("bucket_width", "1d")
@@ -125,7 +125,7 @@ func (o openaiAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Result
 				costs[day] += x.Amount.Value
 			}
 		}
-		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" {
+		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" || *r.NextPage == page {
 			break
 		}
 		page = *r.NextPage

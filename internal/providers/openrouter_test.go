@@ -75,6 +75,34 @@ func TestOpenRouterRegularKeyFallback(t *testing.T) {
 	}
 }
 
+func TestOpenRouterUnauthorizedFallback(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/activity":
+			w.WriteHeader(http.StatusUnauthorized)
+			w.Write([]byte(`{"error":{"message":"management key required"}}`))
+		case "/key":
+			w.Write([]byte(`{"data":{"label":"k","limit":10,"limit_remaining":7.5,"limit_reset":"daily","usage_daily":2.5,"is_free_tier":false}}`))
+		case "/credits":
+			w.Write([]byte(`{"data":{"total_credits":20,"total_usage":12.5}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := openRouterBase
+	openRouterBase = srv.URL
+	t.Cleanup(func() { openRouterBase = old })
+
+	res, err := openRouter{}.Fetch(context.Background(), &core.Credentials{APIKey: "k"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Costs) != 1 || len(res.Quotas) != 1 {
+		t.Fatalf("expected fallback to /key, got %+v", res)
+	}
+}
+
 func TestNextReset(t *testing.T) {
 	wed := time.Date(2026, 11, 11, 15, 0, 0, 0, time.UTC) // a Wednesday
 	if got := time.Unix(nextReset("weekly", wed), 0).UTC(); got != time.Date(2026, 11, 16, 0, 0, 0, 0, time.UTC) {

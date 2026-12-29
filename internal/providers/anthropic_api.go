@@ -22,7 +22,7 @@ func (anthropicAPI) Label() string   { return "Anthropic API" }
 func (anthropicAPI) Kind() string    { return KindAPIKey }
 func (anthropicAPI) KeyHint() string { return "Admin key: sk-ant-admin01-…" }
 
-const anthropicBase = "https://api.anthropic.com"
+var anthropicBase = envOr("ANTHROPIC_API_URL", "https://api.anthropic.com")
 
 func (a anthropicAPI) get(ctx context.Context, key, path string, q url.Values, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, anthropicBase+path+"?"+q.Encode(), nil)
@@ -41,7 +41,7 @@ func (a anthropicAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Res
 	// Token usage, grouped by model, daily buckets.
 	usage := map[[2]string]*core.DailyUsage{}
 	page := ""
-	for {
+	for range maxReportPages {
 		q := url.Values{}
 		q.Set("starting_at", start.Format(time.RFC3339))
 		q.Set("bucket_width", "1d")
@@ -92,7 +92,7 @@ func (a anthropicAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Res
 				u.CacheWrite += x.CacheCreation.E1h + x.CacheCreation.E5m
 			}
 		}
-		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" {
+		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" || *r.NextPage == page {
 			break
 		}
 		page = *r.NextPage
@@ -104,7 +104,7 @@ func (a anthropicAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Res
 	// Cost. Amounts are decimal strings in the lowest currency unit (cents).
 	costs := map[string]float64{}
 	page = ""
-	for {
+	for range maxReportPages {
 		q := url.Values{}
 		q.Set("starting_at", start.Format(time.RFC3339))
 		q.Set("bucket_width", "1d")
@@ -138,7 +138,7 @@ func (a anthropicAPI) Fetch(ctx context.Context, c *core.Credentials) (*core.Res
 				}
 			}
 		}
-		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" {
+		if !r.HasMore || r.NextPage == nil || *r.NextPage == "" || *r.NextPage == page {
 			break
 		}
 		page = *r.NextPage

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -177,5 +178,62 @@ func TestBudgetLabel(t *testing.T) {
 	}
 	if got := budgetLabel(b); got != "budget: A, B, C, +1 (per model)" {
 		t.Errorf("label = %q", got)
+	}
+}
+
+func TestOpenCodeDuplicateBudgetsDisambiguated(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /zen/go/v1/usage", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		w.Write([]byte(`{"type":"error","error":{"type":"EntitlementError","message":"no go"}}`))
+	})
+	mux.HandleFunc("GET /console/api/policies/current-budgets", func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`[
+			{"ruleID":"r1","limitDollars":50,"spentDollars":10,"scope":"combined","per":"set","coverage":"all","resetsAt":"2030-12-01T00:00:00Z"},
+			{"ruleID":"r2","limitDollars":100,"spentDollars":25,"scope":"combined","per":"set","coverage":"all","resetsAt":"2030-12-01T00:00:00Z"},
+			{"ruleID":"abcdef1234","limitDollars":20,"spentDollars":5,"scope":"combined","per":"set","coverage":"all","resetsAt":"2030-12-01T00:00:00Z"},
+			{"ruleID":"abcdef5678","limitDollars":20,"spentDollars":10,"scope":"combined","per":"set","coverage":"all","resetsAt":"2030-12-01T00:00:00Z"},
+			{"ruleID":"","limitDollars":10,"spentDollars":1,"scope":"combined","per":"set","coverage":"all","resetsAt":"2030-12-01T00:00:00Z"},
+			{"ruleID":"","limitDollars":10,"spentDollars":2,"scope":"combined","per":"set","coverage":"all","resetsAt":"2030-12-01T00:00:00Z"}
+		]`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	old := opencodeServer
+	opencodeServer = srv.URL + "/console"
+	t.Cleanup(func() { opencodeServer = old })
+
+	res, err := opencodeConsole{}.Fetch(context.Background(), &core.Credentials{APIKey: "key1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Quotas) != 6 {
+		t.Fatalf("got %d quotas, want 6: %+v", len(res.Quotas), res.Quotas)
+	}
+	seen := map[string]bool{}
+	for _, q := range res.Quotas {
+		if seen[q.Window] {
+			t.Fatalf("duplicate quota window %q in %+v", q.Window, res.Quotas)
+		}
+		seen[q.Window] = true
+	}
+}
+
+func TestOpenCodeLongPendingErrorBody(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /console/auth/device/token", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		desc := strings.Repeat("x", 400)
+		w.Write([]byte(`{"error":"authorization_pending","error_description":"` + desc + `"}`))
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+	old := opencodeServer
+	opencodeServer = srv.URL + "/console"
+	t.Cleanup(func() { opencodeServer = old })
+
+	_, _, err := opencodeConsole{}.PollDevice(context.Background(), "dev1")
+	if !errors.Is(err, ErrAuthPending) {
+		t.Fatalf("got err=%v, want ErrAuthPending", err)
 	}
 }

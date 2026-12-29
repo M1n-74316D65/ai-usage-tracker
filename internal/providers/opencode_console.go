@@ -116,8 +116,12 @@ func opencodeTokenRequest(ctx context.Context, form url.Values) (opencodeTokenRe
 	err := postForm(ctx, opencodeServer+"/auth/device/token", form, &tr)
 	var he *HTTPError
 	if errors.As(err, &he) {
+		raw := he.RawBody
+		if len(raw) == 0 {
+			raw = []byte(he.Body)
+		}
 		var body opencodeTokenResp
-		if json.Unmarshal([]byte(he.Body), &body) == nil && body.Error != "" {
+		if json.Unmarshal(raw, &body) == nil && body.Error != "" {
 			return body, nil
 		}
 	}
@@ -290,12 +294,38 @@ func (o opencodeConsole) fetch(ctx context.Context, c *core.Credentials) (*core.
 	// Console spend budgets (cover Zen pay-as-you-go spend). 403 = none for this member/key.
 	var budgets []opencodeBudget
 	if err := o.console(ctx, c, "/api/policies/current-budgets", &budgets); err == nil {
+		var active []opencodeBudget
+		counts := map[string]int{}
 		for _, b := range budgets {
 			if b.LimitDollars <= 0 {
 				continue
 			}
+			active = append(active, b)
+			counts[budgetLabel(b)]++
+		}
+		seen := map[string]int{}
+		used := map[string]bool{}
+		for _, b := range active {
+			label := budgetLabel(b)
+			seen[label]++
+			if counts[label] > 1 {
+				if b.RuleID != "" {
+					id := b.RuleID
+					if len(id) > 6 {
+						id = id[:6]
+					}
+					cand := fmt.Sprintf("%s (%s)", label, id)
+					if used[cand] {
+						cand = fmt.Sprintf("%s (%s #%d)", label, id, seen[label])
+					}
+					label = cand
+				} else if seen[label] > 1 {
+					label = fmt.Sprintf("%s #%d", label, seen[label])
+				}
+			}
+			used[label] = true
 			q := core.Quota{
-				Window:      budgetLabel(b),
+				Window:      label,
 				UsedPercent: b.SpentDollars / b.LimitDollars * 100,
 				Detail:      fmt.Sprintf("$%.2f of $%.2f", b.SpentDollars, b.LimitDollars),
 			}

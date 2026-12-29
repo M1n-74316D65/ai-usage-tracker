@@ -125,9 +125,12 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 const userAgent = "github.com/Dukko/ai-usage-tracker/0.1"
 
+const maxReportPages = 50
+
 type HTTPError struct {
-	Status int
-	Body   string
+	Status  int
+	Body    string
+	RawBody []byte
 }
 
 func (e *HTTPError) Error() string {
@@ -135,8 +138,13 @@ func (e *HTTPError) Error() string {
 }
 
 func isUnauthorized(err error) bool {
-	he, ok := err.(*HTTPError)
-	return ok && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
+	var he *HTTPError
+	return errors.As(err, &he) && he.Status == http.StatusUnauthorized
+}
+
+func isForbiddenOrUnauthorized(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusUnauthorized || he.Status == http.StatusForbidden)
 }
 
 func doJSON(req *http.Request, out any) error {
@@ -154,11 +162,12 @@ func doJSON(req *http.Request, out any) error {
 		return err
 	}
 	if resp.StatusCode >= 300 {
+		raw := append([]byte(nil), body[:min(len(body), 64<<10)]...)
 		msg := strings.TrimSpace(string(body))
 		if len(msg) > 300 {
 			msg = msg[:300] + "…"
 		}
-		return &HTTPError{Status: resp.StatusCode, Body: msg}
+		return &HTTPError{Status: resp.StatusCode, Body: msg, RawBody: raw}
 	}
 	if out == nil {
 		return nil
