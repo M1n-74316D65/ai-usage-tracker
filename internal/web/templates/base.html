@@ -17,34 +17,89 @@
 </head>
 <body>
 {{if .User}}
-<header class="topbar">
-  <div class="topbar-in">
+<div class="app-shell">
+  <header class="mob-bar">
     <a class="brand" href="/">{{template "logo"}}<span>AI Usage</span></a>
-    <nav class="nav" aria-label="Main">
-      <a href="/"{{if eq .Nav "dashboard"}} aria-current="page"{{end}}>Dashboard</a>
-      <a href="/accounts"{{if eq .Nav "accounts"}} aria-current="page"{{end}}>Accounts</a>
-      <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+    <details class="mob-nav">
+      <summary class="icon-btn" aria-label="Menu">{{template "icon-menu"}}</summary>
+      <div class="mob-drawer">
+        <nav class="side-nav" aria-label="Mobile main">
+          <a href="/"{{if eq .Nav "dashboard"}} aria-current="page"{{end}}>{{template "icon-overview"}}<span>Overview</span></a>
+          <a href="/accounts"{{if eq .Nav "accounts"}} aria-current="page"{{end}}>{{template "icon-accounts"}}<span>Accounts</span></a>
+          <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>{{template "icon-settings"}}<span>Settings</span></a>
+        </nav>
+        {{if .Accounts}}
+        <div class="side-section">
+          <div class="side-label">Accounts</div>
+          <ul class="side-accts">
+          {{range .Accounts}}
+            <li><a href="/accounts/{{.ID}}"{{if .Current}} aria-current="page"{{end}}>
+              <span class="dot dot-{{.Status}}" aria-hidden="true"></span>
+              <span class="side-acct-name">{{.Name}}</span>
+              {{if .Metric}}<span class="side-acct-val{{if eq .Status "crit"}} lvl-crit{{end}}">{{.Metric}}</span>{{end}}
+            </a></li>
+          {{end}}
+          </ul>
+        </div>
+        {{end}}
+        <div class="side-foot">
+          <form method="post" action="/theme/next">
+            <input type="hidden" name="back" value="" data-current-url>
+            <button class="side-action" aria-label="Switch theme, now {{.ThemeLabel}}">{{template "icon-theme"}}<span>{{.ThemeLabel}}</span></button>
+          </form>
+          <div class="side-user-row">
+            <span class="side-user">{{.User.Username}}</span>
+            <form method="post" action="/logout"><button class="icon-btn" aria-label="Sign out" title="Sign out">{{template "icon-signout"}}</button></form>
+          </div>
+        </div>
+      </div>
+    </details>
+  </header>
+
+  <aside class="sidebar">
+    <div class="side-brand">
+      <a class="brand" href="/">{{template "logo"}}<span>AI Usage</span></a>
+    </div>
+    <nav class="side-nav" aria-label="Main">
+      <a href="/"{{if eq .Nav "dashboard"}} aria-current="page"{{end}}>{{template "icon-overview"}}<span>Overview</span></a>
+      <a href="/accounts"{{if eq .Nav "accounts"}} aria-current="page"{{end}}>{{template "icon-accounts"}}<span>Accounts</span></a>
+      <a href="/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>{{template "icon-settings"}}<span>Settings</span></a>
     </nav>
-    <div class="tools">
-      {{if .User.IsAdmin}}
-      <form method="post" action="/accounts/refresh"><button class="btn">{{template "icon-refresh"}}<span class="hide-sm">Refresh all</span></button></form>
+    {{if .Accounts}}
+    <div class="side-section">
+      <div class="side-label">Accounts</div>
+      <ul class="side-accts">
+      {{range .Accounts}}
+        <li><a href="/accounts/{{.ID}}"{{if .Current}} aria-current="page"{{end}}>
+          <span class="dot dot-{{.Status}}" aria-hidden="true"></span>
+          <span class="side-acct-name">{{.Name}}</span>
+          {{if .Metric}}<span class="side-acct-val{{if eq .Status "crit"}} lvl-crit{{end}}">{{.Metric}}</span>{{end}}
+        </a></li>
       {{end}}
+      </ul>
+    </div>
+    {{end}}
+    <div class="side-foot">
       <form method="post" action="/theme/next">
         <input type="hidden" name="back" value="" data-current-url>
-        <button class="btn" aria-label="Switch theme, now {{.ThemeLabel}}" title="Next theme">{{template "icon-theme"}}<span class="hide-sm">{{.ThemeLabel}}</span></button>
+        <button class="side-action" aria-label="Switch theme, now {{.ThemeLabel}}" title="Next theme">{{template "icon-theme"}}<span>{{.ThemeLabel}}</span></button>
       </form>
-      <div class="who">
-        <span class="avatar" aria-hidden="true">{{initial .User.Username}}</span>
-        <span class="hide-sm">{{.User.Username}}</span>
+      <div class="side-user-row">
+        <span class="side-user">{{.User.Username}}</span>
         <form method="post" action="/logout"><button class="icon-btn" aria-label="Sign out" title="Sign out">{{template "icon-signout"}}</button></form>
       </div>
     </div>
-  </div>
-</header>
-{{end}}
-<main class="{{if .User}}wrap{{else}}auth-shell{{end}}">
-{{if .Flash}}<div class="flash" role="status">{{.Flash}}</div>{{end}}
-{{template "content" .Data}}
+  </aside>
+
+  <main class="workspace">
+    {{if .Flash}}<div class="flash-bar" role="status">{{.Flash}}</div>{{end}}
+    {{template "content" .Data}}
+  </main>
+</div>
+{{else}}
+<main class="auth-shell">
+  {{template "content" .Data}}
 </main>
+{{end}}
 </body>
 </html>{{end}}

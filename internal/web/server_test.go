@@ -832,3 +832,34 @@ func TestDashboardSpendSharesAndNavAccounts(t *testing.T) {
 		t.Fatalf("zero spend shares = %+v, %v", emptyShares, zeroToday)
 	}
 }
+
+func TestShellHasSidebarAndNoSquircleBadges(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	subID, apiID, pushID := e.seed()
+
+	loginBody := e.do("GET", "/login", "10.0.0.1", "", nil).Body.String()
+	for _, forbid := range []string{`<aside class="sidebar">`, "Claude Max", "OpenRouter", "OpenCode laptop", "pbadge"} {
+		if strings.Contains(loginBody, forbid) {
+			t.Errorf("/login leaked %q", forbid)
+		}
+	}
+
+	c := e.login("admin", "correct horse", "10.0.0.1")
+	dashBody := e.do("GET", "/", "10.0.0.1", c, nil).Body.String()
+	for _, want := range []string{
+		`<aside class="sidebar">`,
+		`<details class="mob-nav">`,
+		fmt.Sprintf(`href="/accounts/%d"`, subID),
+		fmt.Sprintf(`href="/accounts/%d"`, apiID),
+		fmt.Sprintf(`href="/accounts/%d"`, pushID),
+		`data-current-url`,
+		`Gruvbox Dark`,
+	} {
+		if !strings.Contains(dashBody, want) {
+			t.Errorf("/ missing %q", want)
+		}
+	}
+	if strings.Contains(dashBody, "pbadge") {
+		t.Error("/ still contains pbadge")
+	}
+}
