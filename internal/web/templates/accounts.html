@@ -1,26 +1,50 @@
 {{define "content"}}
-<div class="page-head">
-  <div><h1>Accounts</h1><p class="muted">Everything this tracker checks. Open one for charts, forecasts and actions.</p></div>
-  {{if .CanEdit}}<a class="btn btn-primary" href="/accounts/new">{{template "icon-plus"}}Add account</a>{{end}}
-</div>
-{{if .Accounts}}
-<section class="panel">
-  <ul class="acct-list">
-  {{range .Accounts}}
-    <li>
-      <div class="grow">
-        <a class="strong" href="/accounts/{{.ID}}">{{.Name}}</a>
-        <div class="muted small">{{.ProviderLabel}}{{if .Plan}} · {{.Plan}}{{end}}</div>
-      </div>
-      <div class="acct-meta">
-        {{if .LastError}}<span class="lvl-crit small"><span class="dot dot-crit" aria-hidden="true"></span>Error</span>
-        {{else}}<span class="muted small"><span class="dot dot-ok" aria-hidden="true"></span>{{if .IsPush}}pushed{{else}}updated{{end}} {{ago .LastPoll}}</span>{{end}}
-      </div>
-    </li>
+<div class="bar">
+  <div class="bar-left">
+    <h1>Accounts</h1>
+    <span class="bar-sub">Connected subscriptions, API keys, and local tools</span>
+  </div>
+  {{if .CanEdit}}
+  <div class="bar-right">
+    <a class="btn btn-primary" href="/accounts/new">{{template "icon-plus"}}<span>Add account</span></a>
+  </div>
   {{end}}
-  </ul>
-</section>
+</div>
+
+{{if .Accounts}}
+<div class="table-wrap">
+  <table class="data-table full-band">
+    <thead>
+      <tr>
+        <th scope="col">Account</th>
+        <th scope="col">Service</th>
+        <th scope="col">Plan</th>
+        <th scope="col">Status</th>
+      </tr>
+    </thead>
+    <tbody>
+    {{range .Accounts}}
+      <tr>
+        <td><a class="acct-link" href="/accounts/{{.ID}}">{{.Name}}</a></td>
+        <td class="muted">{{.ProviderLabel}}</td>
+        <td>{{if .Plan}}<span class="tag">{{.Plan}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
+        <td>
+          {{if .LastError}}
+          <span class="status-cell lvl-crit small"><span class="dot dot-crit" aria-hidden="true"></span>Error</span>
+          {{else}}
+          <span class="status-cell muted small"><span class="dot dot-ok" aria-hidden="true"></span>{{if .IsPush}}pushed{{else}}updated{{end}} {{ago .LastPoll}}</span>
+          {{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</div>
 {{else}}
-<div class="empty"><h2>No accounts yet</h2>{{if .CanEdit}}<a class="btn btn-primary" href="/accounts/new">{{template "icon-plus"}}Add your first account</a>{{end}}</div>
+<div class="empty-band">
+  <h2>No accounts yet</h2>
+  <p class="muted">Connect a subscription, an API key, or a local tool like OpenCode to start tracking.</p>
+  {{if .CanEdit}}<a class="btn btn-primary" href="/accounts/new">{{template "icon-plus"}}Add your first account</a>{{end}}
+</div>
 {{end}}
 {{end}}

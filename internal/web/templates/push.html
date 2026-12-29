@@ -1,17 +1,31 @@
 {{define "content"}}
-<nav class="crumbs" aria-label="Breadcrumb"><a href="/accounts">Accounts</a><span aria-hidden="true">/</span><span>{{.Name}}</span></nav>
-<h1>{{.Name}}</h1>
-<p class="muted">{{.Label}}</p>
-<section class="panel narrow">
-  <h2>Push token</h2>
-  <p>Copy it now. It's shown only once, but you can issue a new one from the account page.</p>
-  <pre class="code">{{.Token}}</pre>
-  <h2>Send usage from the machine running {{.Command}}</h2>
-  <p class="muted small">Push once:</p>
-  <pre class="code">ai-usage-tracker push {{.Command}} -url {{.URL}} -token {{.Token}}</pre>
-  <p class="muted small">Or keep it running, e.g. as a systemd user service or in tmux:</p>
-  <pre class="code">TRACKER_URL={{.URL}} TRACKER_PUSH_TOKEN={{.Token}} ai-usage-tracker push {{.Command}} -every 10m</pre>
-  <p class="muted small">Add <code>-dry-run</code> to see what would be sent. If the server URL above is wrong (e.g. behind a reverse proxy), set <code>TRACKER_PUBLIC_URL</code>.</p>
-  <p><a class="btn btn-primary" href="/accounts/{{.ID}}">Go to account</a></p>
+<div class="bar">
+  <div class="bar-left">
+    <nav class="crumbs" aria-label="Breadcrumb">
+      <a href="/accounts">Accounts</a>
+      <span class="sep" aria-hidden="true">/</span>
+      <h1 class="bar-title">{{.Name}}</h1>
+    </nav>
+    <span class="bar-sub">{{.Label}}</span>
+  </div>
+</div>
+
+<section class="band">
+  <div class="sheet">
+    <div class="stack">
+      <h2>Push token</h2>
+      <p class="muted small">Copy it now. It's shown only once, but you can issue a new one from the account page.</p>
+      <pre class="code">{{.Token}}</pre>
+    </div>
+    <div class="stack divided">
+      <h2>Send usage from the machine running {{.Command}}</h2>
+      <p class="muted small">Push once:</p>
+      <pre class="code">ai-usage-tracker push {{.Command}} -url {{.URL}} -token {{.Token}}</pre>
+      <p class="muted small">Or keep it running, e.g. as a systemd user service or in tmux:</p>
+      <pre class="code">TRACKER_URL={{.URL}} TRACKER_PUSH_TOKEN={{.Token}} ai-usage-tracker push {{.Command}} -every 10m</pre>
+      <p class="muted small">Add <code>-dry-run</code> to see what would be sent. If the server URL above is wrong (e.g. behind a reverse proxy), set <code>TRACKER_PUBLIC_URL</code>.</p>
+      <div><a class="btn btn-primary" href="/accounts/{{.ID}}">Go to account</a></div>
+    </div>
+  </div>
 </section>
 {{end}}

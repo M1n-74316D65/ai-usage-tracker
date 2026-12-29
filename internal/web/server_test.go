@@ -982,3 +982,54 @@ func TestAccountDetailFlatBands(t *testing.T) {
 		}
 	}
 }
+
+func TestSecondaryPagesFlatRender(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	e.seed()
+	c := e.login("admin", "correct horse", "10.0.0.1")
+
+	for _, path := range []string{"/accounts", "/accounts/new", "/settings"} {
+		w := e.do("GET", path, "10.0.0.1", c, nil)
+		if w.Code != http.StatusOK {
+			t.Fatalf("GET %s: %d", path, w.Code)
+		}
+		body := w.Body.String()
+		if !strings.Contains(body, `class="bar"`) {
+			t.Errorf("GET %s missing flat utility bar", path)
+		}
+		for _, forbid := range []string{`class="panel"`, `pbadge`, `class="auth-card"`} {
+			if strings.Contains(body, forbid) {
+				t.Errorf("GET %s contains legacy %q", path, forbid)
+			}
+		}
+	}
+
+	settingsBody := e.do("GET", "/settings", "10.0.0.1", c, nil).Body.String()
+	for _, anchor := range []string{`href="#appearance"`, `href="#dashboard"`, `href="#checks"`, `href="#users"`, `href="#security"`, `href="#tokens"`} {
+		if !strings.Contains(settingsBody, anchor) {
+			t.Errorf("/settings missing section tab %s", anchor)
+		}
+	}
+	for _, th := range themes {
+		want := fmt.Sprintf(`data-theme="%s"`, th.ID)
+		if !strings.Contains(settingsBody, want) {
+			t.Errorf("/settings missing theme button %s", want)
+		}
+	}
+	for _, hook := range []string{`id="warn"`, `id="crit"`, `data-out="warn"`, `data-out="crit"`, `data-thresholds`, `th-ok`, `th-crit`} {
+		if !strings.Contains(settingsBody, hook) {
+			t.Errorf("/settings missing app.js hook %s", hook)
+		}
+	}
+
+	loginBody := e.do("GET", "/login", "10.0.0.1", "", nil).Body.String()
+	if !strings.Contains(loginBody, `class="auth-box"`) || strings.Contains(loginBody, `class="auth-card"`) {
+		t.Errorf("/login should use flat auth-box instead of auth-card")
+	}
+
+	fresh := newEnv(t, Config{})
+	setupBody := fresh.do("GET", "/setup", "10.0.0.1", "", nil).Body.String()
+	if !strings.Contains(setupBody, `class="auth-box"`) || !strings.Contains(setupBody, "Create the admin account") {
+		t.Errorf("/setup missing flat auth-box or heading")
+	}
+}
