@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"html/template"
+	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -919,6 +921,7 @@ func jsonError(w http.ResponseWriter, status int, msg string) {
 // ingest accepts usage from push clients. Auth: "Authorization: Bearer <id>.<secret>".
 func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	token = strings.TrimSpace(token)
 	idStr, secret, ok2 := strings.Cut(token, ".")
 	id, err := strconv.ParseInt(idStr, 10, 64)
 	if !ok || !ok2 || err != nil || secret == "" {
@@ -947,15 +950,20 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var p push.Payload
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&p); err != nil {
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20))
+	if err := dec.Decode(&p); err != nil {
 		jsonError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		jsonError(w, http.StatusBadRequest, "invalid JSON: unexpected trailing data")
 		return
 	}
 	if len(p.Rows) > 100_000 {
 		jsonError(w, http.StatusRequestEntityTooLarge, "too many rows")
 		return
 	}
-	res := &core.Result{}
+	usage := map[[2]string]*core.DailyUsage{}
 	costs := map[string]float64{}
 	for i, row := range p.Rows {
 		if _, err := time.Parse(time.DateOnly, row.Day); err != nil {
@@ -963,13 +971,31 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if row.Model == "" || len(row.Model) > 300 || row.Input < 0 || row.Output < 0 ||
-			row.CacheRead < 0 || row.CacheWrite < 0 || row.Requests < 0 || row.CostUSD < 0 {
+			row.CacheRead < 0 || row.CacheWrite < 0 || row.Requests < 0 || row.CostUSD < 0 ||
+			math.IsNaN(row.CostUSD) || math.IsInf(row.CostUSD, 0) {
 			jsonError(w, http.StatusBadRequest, fmt.Sprintf("row %d: invalid values", i))
 			return
 		}
-		res.Usage = append(res.Usage, core.DailyUsage{Day: row.Day, Model: row.Model, Input: row.Input, Output: row.Output,
-			CacheRead: row.CacheRead, CacheWrite: row.CacheWrite, Requests: row.Requests})
+		k := [2]string{row.Day, row.Model}
+		u := usage[k]
+		if u == nil {
+			u = &core.DailyUsage{Day: row.Day, Model: row.Model}
+			usage[k] = u
+		}
+		u.Input += row.Input
+		u.Output += row.Output
+		u.CacheRead += row.CacheRead
+		u.CacheWrite += row.CacheWrite
+		u.Requests += row.Requests
 		costs[row.Day] += row.CostUSD
+		if math.IsInf(costs[row.Day], 0) {
+			jsonError(w, http.StatusBadRequest, "cost total overflow")
+			return
+		}
+	}
+	res := &core.Result{Usage: make([]core.DailyUsage, 0, len(usage)), Costs: make([]core.DailyCost, 0, len(costs))}
+	for _, u := range usage {
+		res.Usage = append(res.Usage, *u)
 	}
 	for day, usd := range costs {
 		res.Costs = append(res.Costs, core.DailyCost{Day: day, USD: usd})

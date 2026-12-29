@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -525,5 +526,100 @@ func TestStoreAuthCheckedAndSettingsErrorBanner(t *testing.T) {
 	// Missing user delete returns 404.
 	if w := e.do("POST", "/settings/users/99999/delete", "10.0.0.1", admin, url.Values{}); w.Code != http.StatusNotFound {
 		t.Fatalf("delete missing user: got %d, want 404", w.Code)
+	}
+}
+
+func TestIngestEndpoint(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	admin := e.login("admin", "correct horse", "10.0.0.1")
+
+	w := e.do("POST", "/accounts/push", "10.0.0.1", admin, url.Values{"provider": {"opencode"}, "name": {"OpenCode push"}})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create push account: %d %s", w.Code, w.Body.String())
+	}
+	m := regexp.MustCompile(`<pre class="code">([0-9]+\.[A-Za-z0-9_-]+)</pre>`).FindStringSubmatch(w.Body.String())
+	if len(m) != 2 {
+		t.Fatalf("push token not found in response: %s", w.Body.String())
+	}
+	tok := m[1]
+	idStr, _, _ := strings.Cut(tok, ".")
+	var pushID int64
+	fmt.Sscan(idStr, &pushID)
+
+	apiID, err := e.st.CreateAccount("OpenRouter", "openrouter", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	post := func(auth, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("POST", "/api/ingest", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		if auth != "" {
+			r.Header.Set("Authorization", auth)
+		}
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, r)
+		return rec
+	}
+
+	today := time.Now().UTC().Format(time.DateOnly)
+	validRow := fmt.Sprintf(`{"rows":[{"day":%q,"model":"claude","input":10,"output":5,"requests":1,"cost_usd":0.1}]}`, today)
+	overflow := fmt.Sprintf(`{"rows":[{"day":%q,"model":"a","input":1,"cost_usd":1e308},{"day":%q,"model":"b","input":1,"cost_usd":1e308}]}`, today, today)
+
+	for _, tc := range []struct {
+		name, auth, body string
+		want             int
+	}{
+		{"missing token", "", validRow, http.StatusUnauthorized},
+		{"malformed token", "Bearer not-a-dot-token", validRow, http.StatusUnauthorized},
+		{"wrong secret", "Bearer " + idStr + ".wrongsecret", validRow, http.StatusUnauthorized},
+		{"wrong account id", "Bearer 99999.somesecret", validRow, http.StatusUnauthorized},
+		{"non-push account id", fmt.Sprintf("Bearer %d.somesecret", apiID), validRow, http.StatusUnauthorized},
+		{"malformed JSON", "Bearer " + tok, `{"rows":`, http.StatusBadRequest},
+		{"trailing JSON", "Bearer " + tok, `{"rows":[]}{}`, http.StatusBadRequest},
+		{"bad day format", "Bearer " + tok, `{"rows":[{"day":"not-a-day","model":"m","input":1}]}`, http.StatusBadRequest},
+		{"empty model", "Bearer " + tok, fmt.Sprintf(`{"rows":[{"day":%q,"model":"","input":1}]}`, today), http.StatusBadRequest},
+		{"negative input", "Bearer " + tok, fmt.Sprintf(`{"rows":[{"day":%q,"model":"m","input":-1}]}`, today), http.StatusBadRequest},
+		{"negative cost", "Bearer " + tok, fmt.Sprintf(`{"rows":[{"day":%q,"model":"m","input":1,"cost_usd":-0.1}]}`, today), http.StatusBadRequest},
+		{"overflowing cost sum", "Bearer " + tok, overflow, http.StatusBadRequest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := post(tc.auth, tc.body)
+			if rec.Code != tc.want {
+				t.Fatalf("status %d, want %d: %s", rec.Code, tc.want, rec.Body.String())
+			}
+		})
+	}
+
+	// /api/accounts must still serve valid JSON after the rejected overflow payload.
+	accRec := e.do("GET", "/api/accounts", "10.0.0.1", admin, nil)
+	if accRec.Code != http.StatusOK || !json.Valid(accRec.Body.Bytes()) {
+		t.Fatalf("/api/accounts broken after overflow: %d %s", accRec.Code, accRec.Body.String())
+	}
+
+	// Duplicate (day, model) rows in one request must aggregate cleanly; whitespace around token allowed.
+	dup := fmt.Sprintf(`{"rows":[
+		{"day":%q,"model":"m1","input":100,"output":20,"requests":2,"cost_usd":1.0},
+		{"day":%q,"model":"m1","input":50,"output":10,"requests":1,"cost_usd":0.5}
+	]}`, today, today)
+	for i := range 2 {
+		rec := post("Bearer  "+tok+" ", dup)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("valid push #%d: %d %s", i+1, rec.Code, rec.Body.String())
+		}
+		if got := strings.TrimSpace(rec.Body.String()); got != `{"ok":true,"rows":2}` {
+			t.Fatalf("push #%d body = %q", i+1, got)
+		}
+	}
+	days, err := e.st.DailyTotals(pushID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(days) != 1 || days[0].Day != today {
+		t.Fatalf("expected 1 day total for %s, got %+v", today, days)
+	}
+	d := days[0]
+	if d.Input != 150 || d.Output != 30 || d.Requests != 3 || d.USD != 1.5 {
+		t.Fatalf("aggregated day total = %+v, want input=150 output=30 requests=3 usd=1.5", d)
 	}
 }
