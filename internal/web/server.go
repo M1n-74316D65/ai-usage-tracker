@@ -172,6 +172,9 @@ func newServer(ctx context.Context, st *store.Store, box *secrets.Box, pl *polle
 	mux.HandleFunc("POST /settings/users/{id}/delete", admin(s.deleteUser))
 	mux.HandleFunc("POST /settings/tokens", admin(s.createAPIToken))
 	mux.HandleFunc("POST /settings/tokens/{id}/delete", admin(s.deleteAPIToken))
+	mux.HandleFunc("POST /settings/pricing/override", admin(s.savePriceOverride))
+	mux.HandleFunc("POST /settings/pricing/delete", admin(s.deletePriceOverride))
+	mux.HandleFunc("POST /settings/pricing/refresh", admin(s.refreshPricingCatalog))
 
 	mux.HandleFunc("GET /api/accounts", s.apiAccounts)
 	mux.HandleFunc("POST /api/ingest", s.ingest)
@@ -243,16 +246,19 @@ type layout struct {
 }
 
 var flashes = map[string]string{
-	"refreshing": "Checking every account now. Reload in a moment to see new numbers.",
-	"saved":      "Saved.",
-	"password":   "Password updated.",
-	"signedout":  "Signed out of your other sessions.",
-	"renamed":    "Renamed.",
-	"user-added": "User added.",
-	"user-reset": "Password reset. Share the new one with them.",
-	"user-gone":  "User removed.",
-	"revoked":    "Token revoked.",
-	"deleted":    "Account deleted.",
+	"refreshing":        "Checking every account now. Reload in a moment to see new numbers.",
+	"saved":             "Saved.",
+	"password":          "Password updated.",
+	"signedout":         "Signed out of your other sessions.",
+	"renamed":           "Renamed.",
+	"user-added":        "User added.",
+	"user-reset":        "Password reset. Share the new one with them.",
+	"user-gone":         "User removed.",
+	"revoked":           "Token revoked.",
+	"deleted":           "Account deleted.",
+	"pricing-saved":     "Model price saved.",
+	"pricing-deleted":   "Override removed.",
+	"pricing-refreshed": "Model pricing catalog refreshed.",
 }
 
 func (s *Server) navAccounts(activeID int64) []navAccount {

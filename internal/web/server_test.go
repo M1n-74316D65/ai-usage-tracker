@@ -15,6 +15,7 @@ import (
 
 	"github.com/Dukko/ai-usage-tracker/internal/core"
 	"github.com/Dukko/ai-usage-tracker/internal/poller"
+	"github.com/Dukko/ai-usage-tracker/internal/pricing"
 	"github.com/Dukko/ai-usage-tracker/internal/providers"
 	"github.com/Dukko/ai-usage-tracker/internal/secrets"
 	"github.com/Dukko/ai-usage-tracker/internal/store"
@@ -1204,3 +1205,213 @@ func TestEstimatedAPICostUIAndJSON(t *testing.T) {
 	}
 }
 
+func TestSettingsPricingOverride(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{
+			"anthropic": {
+				"models": {
+					"claude-synced-test": {
+						"cost": {"input": 4.0, "output": 20.0, "cache_read": 0.4, "cache_write": 5.0}
+					}
+				}
+			}
+		}`)
+	}))
+	t.Cleanup(srv.Close)
+
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	box, err := secrets.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pr, err := pricing.New(st, pricing.Config{CatalogURL: srv.URL, HTTPClient: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, h, err := newServer(t.Context(), st, box, poller.New(st, box, 10*time.Minute), Config{
+		AdminPassword: "correct horse",
+		Pricing:       pr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{t: t, st: st, s: s, h: h}
+	e.seed()
+	admin := e.login("admin", "correct horse", "10.0.0.1")
+
+	// Admin sees #pricing section and observed model from seeded usage.
+	getW := e.do("GET", "/settings", "10.0.0.1", admin, nil)
+	if getW.Code != http.StatusOK {
+		t.Fatalf("GET /settings: %d %s", getW.Code, getW.Body.String())
+	}
+	body := getW.Body.String()
+	if m := templateErr.FindString(body); m != "" {
+		t.Fatalf("GET /settings: template error %q", m)
+	}
+	for _, want := range []string{`href="#pricing"`, `id="pricing"`, `action="/settings/pricing/override"`, `action="/settings/pricing/refresh"`, "anthropic/claude-sonnet", `<datalist id="observed-models">`, "per 1M tokens (USD)"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("GET /settings missing %q", want)
+		}
+	}
+
+	// Save override with blank cache_read (nil -> fallback) and explicit 0 cache_write.
+	saveW := e.do("POST", "/settings/pricing/override", "10.0.0.1", admin, url.Values{
+		"model":       {"custom/model"},
+		"input":       {"2.5"},
+		"output":      {"10"},
+		"cache_read":  {""},
+		"cache_write": {"0"},
+	})
+	if saveW.Code != http.StatusSeeOther || saveW.Header().Get("Location") != "/settings?ok=pricing-saved#pricing" {
+		t.Fatalf("save override: %d location=%q body=%s", saveW.Code, saveW.Header().Get("Location"), saveW.Body.String())
+	}
+
+	overrides, err := e.st.ListModelPrices(core.PriceSourceOverride)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overrides) != 1 {
+		t.Fatalf("overrides len = %d, want 1: %+v", len(overrides), overrides)
+	}
+	ov := overrides[0]
+	if ov.Model != "custom/model" || ov.Input != 2.5 || ov.Output != 10 {
+		t.Fatalf("override = %+v, want model=custom/model input=2.5 output=10", ov)
+	}
+	if ov.CacheRead != nil {
+		t.Fatalf("override CacheRead = %v, want nil", *ov.CacheRead)
+	}
+	if ov.CacheWrite == nil || *ov.CacheWrite != 0 {
+		t.Fatalf("override CacheWrite = %v, want &0.0", ov.CacheWrite)
+	}
+
+	got, ok := e.s.pr.Resolver().Lookup("custom/model")
+	if !ok || got.Source != core.PriceSourceOverride || got.Input != 2.5 || got.Output != 10 || got.CacheRead != nil || got.CacheWrite == nil || *got.CacheWrite != 0 {
+		t.Fatalf("resolver lookup custom/model = (%+v, %v)", got, ok)
+	}
+
+	// Render settings with saved override and confirm flash + remove button.
+	afterSave := e.do("GET", "/settings?ok=pricing-saved", "10.0.0.1", admin, nil)
+	if afterSave.Code != http.StatusOK {
+		t.Fatalf("GET /settings?ok=pricing-saved: %d", afterSave.Code)
+	}
+	afterSaveBody := afterSave.Body.String()
+	for _, want := range []string{"Model price saved.", `action="/settings/pricing/delete"`, "custom/model", "data-confirm"} {
+		if !strings.Contains(afterSaveBody, want) {
+			t.Errorf("GET /settings after save missing %q", want)
+		}
+	}
+
+	// Delete override removes it from SQLite and resolver.
+	delW := e.do("POST", "/settings/pricing/delete", "10.0.0.1", admin, url.Values{"model": {"custom/model"}})
+	if delW.Code != http.StatusSeeOther || delW.Header().Get("Location") != "/settings?ok=pricing-deleted#pricing" {
+		t.Fatalf("delete override: %d location=%q", delW.Code, delW.Header().Get("Location"))
+	}
+	overrides, err = e.st.ListModelPrices(core.PriceSourceOverride)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(overrides) != 0 {
+		t.Fatalf("overrides after delete = %+v, want empty", overrides)
+	}
+	if _, ok := e.s.pr.Resolver().Lookup("custom/model"); ok {
+		t.Fatal("custom/model still resolves after delete")
+	}
+
+	// Deleting a missing override returns 404.
+	if w := e.do("POST", "/settings/pricing/delete", "10.0.0.1", admin, url.Values{"model": {"does/not-exist"}}); w.Code != http.StatusNotFound {
+		t.Fatalf("delete missing override: got %d, want 404", w.Code)
+	}
+
+	// Refresh catalog pulls from mocked httptest.NewServer and updates resolver.
+	if e.s.pr.CatalogCount() != 0 {
+		t.Fatalf("initial catalog count = %d, want 0", e.s.pr.CatalogCount())
+	}
+	refW := e.do("POST", "/settings/pricing/refresh", "10.0.0.1", admin, url.Values{})
+	if refW.Code != http.StatusSeeOther || refW.Header().Get("Location") != "/settings?ok=pricing-refreshed#pricing" {
+		t.Fatalf("refresh catalog: %d location=%q body=%s", refW.Code, refW.Header().Get("Location"), refW.Body.String())
+	}
+	if e.s.pr.CatalogCount() == 0 {
+		t.Fatal("catalog count stayed 0 after refresh")
+	}
+	synced, ok := e.s.pr.Resolver().Lookup("claude-synced-test")
+	if !ok || synced.Source != core.PriceSourceCatalog || synced.Input != 4.0 || synced.Output != 20.0 {
+		t.Fatalf("synced lookup = (%+v, %v)", synced, ok)
+	}
+}
+
+func TestSettingsPricingAuthAndValidation(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	e.seed()
+	admin := e.login("admin", "correct horse", "10.0.0.1")
+
+	w := e.do("POST", "/settings/users", "10.0.0.1", admin, url.Values{"username": {"viewer"}, "password": {"viewer-pass"}, "role": {"viewer"}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("add viewer: %d %s", w.Code, w.Body.String())
+	}
+	viewer := e.login("viewer", "viewer-pass", "10.0.0.2")
+
+	for _, path := range []string{"/settings/pricing/override", "/settings/pricing/delete", "/settings/pricing/refresh"} {
+		if vw := e.do("POST", path, "10.0.0.2", viewer, url.Values{"model": {"x"}, "input": {"1"}, "output": {"2"}}); vw.Code != http.StatusForbidden {
+			t.Errorf("viewer POST %s: got %d, want 403", path, vw.Code)
+		}
+	}
+	viewerSettings := e.do("GET", "/settings", "10.0.0.2", viewer, nil)
+	if viewerSettings.Code != http.StatusOK {
+		t.Fatalf("viewer GET /settings: %d", viewerSettings.Code)
+	}
+	viewerBody := viewerSettings.Body.String()
+	if strings.Contains(viewerBody, `action="/settings/pricing/override"`) {
+		t.Error("viewer GET /settings exposed pricing override form")
+	}
+	if strings.Contains(viewerBody, `href="#pricing"`) {
+		t.Error("viewer GET /settings exposed pricing nav link")
+	}
+
+	// Admin refresh when catalog sync is disabled (Config{Pricing: nil}) returns 400 anchored at pricing.
+	disW := e.do("POST", "/settings/pricing/refresh", "10.0.0.1", admin, url.Values{})
+	if disW.Code != http.StatusBadRequest || !strings.Contains(disW.Body.String(), `href="#pricing"`) || !strings.Contains(disW.Body.String(), "Live catalog sync is disabled.") {
+		t.Errorf("disabled refresh: status=%d, expected 400 anchored at #pricing", disW.Code)
+	}
+
+	// Validation cases: all must return 400 anchored at #pricing and store zero rows.
+	tooLong := strings.Repeat("a", 301)
+	for _, tc := range []struct {
+		name string
+		form url.Values
+	}{
+		{"empty model", url.Values{"model": {"   "}, "input": {"1"}, "output": {"2"}}},
+		{"model too long", url.Values{"model": {tooLong}, "input": {"1"}, "output": {"2"}}},
+		{"negative input", url.Values{"model": {"m/a"}, "input": {"-1"}, "output": {"2"}}},
+		{"negative output", url.Values{"model": {"m/a"}, "input": {"1"}, "output": {"-0.5"}}},
+		{"NaN input", url.Values{"model": {"m/a"}, "input": {"NaN"}, "output": {"2"}}},
+		{"Inf input", url.Values{"model": {"m/a"}, "input": {"Inf"}, "output": {"2"}}},
+		{"NaN output", url.Values{"model": {"m/a"}, "input": {"1"}, "output": {"NaN"}}},
+		{"Inf cache_read", url.Values{"model": {"m/a"}, "input": {"1"}, "output": {"2"}, "cache_read": {"Inf"}}},
+		{"non-numeric cache_read", url.Values{"model": {"m/a"}, "input": {"1"}, "output": {"2"}, "cache_read": {"abc"}}},
+		{"negative cache_write", url.Values{"model": {"m/a"}, "input": {"1"}, "output": {"2"}, "cache_write": {"-1"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := e.do("POST", "/settings/pricing/override", "10.0.0.1", admin, tc.form)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400", rec.Code)
+			}
+			if !strings.Contains(rec.Body.String(), `href="#pricing"`) {
+				t.Errorf("missing error anchor href=\"#pricing\"")
+			}
+		})
+	}
+
+	rows, err := e.st.ListModelPrices(core.PriceSourceOverride)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("expected 0 override rows after invalid submissions, got %+v", rows)
+	}
+}

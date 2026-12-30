@@ -1,8 +1,10 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"slices"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Dukko/ai-usage-tracker/internal/core"
 	"github.com/Dukko/ai-usage-tracker/internal/store"
 )
 
@@ -30,22 +33,34 @@ type sessionRow struct {
 	Current bool
 }
 
+type observedPriceRow struct {
+	Model  string
+	Priced bool
+	Price  core.ModelPrice
+}
+
 type settingsPage struct {
-	Me          store.User
-	IsAdmin     bool
-	DarkThemes  []themeCard
-	LightThemes []themeCard
-	Light, Dark string // labels used when following the system setting
-	Accounts    []accountToggle
-	Sessions    []sessionRow
-	Users       []store.User
-	Tokens      []store.APIToken
-	NewToken    string
-	Set         store.Settings
-	PollOptions []int
-	KeepOptions []int
-	Error       string // shown at the top of the section named by ErrorAt
-	ErrorAt     string
+	Me                  store.User
+	IsAdmin             bool
+	DarkThemes          []themeCard
+	LightThemes         []themeCard
+	Light, Dark         string // labels used when following the system setting
+	Accounts            []accountToggle
+	Sessions            []sessionRow
+	Users               []store.User
+	Tokens              []store.APIToken
+	NewToken            string
+	Set                 store.Settings
+	PollOptions         []int
+	KeepOptions         []int
+	PricingEnabled      bool
+	PricingCatalogCount int
+	PricingSyncedAt     int64
+	PricingSyncError    string
+	PricingOverrides    []core.ModelPrice
+	ObservedPricing     []observedPriceRow
+	Error               string // shown at the top of the section named by ErrorAt
+	ErrorAt             string
 }
 
 func (s *Server) settingsData(r *http.Request) (settingsPage, error) {
@@ -91,6 +106,36 @@ func (s *Server) settingsData(r *http.Request) (settingsPage, error) {
 		}
 		if p.Tokens, err = s.st.ListAPITokens(); err != nil {
 			return p, err
+		}
+		if p.PricingSyncedAt, p.PricingSyncError, err = s.st.GetPricingSyncStatus(); err != nil {
+			return p, err
+		}
+		if p.PricingOverrides, err = s.st.ListModelPrices(core.PriceSourceOverride); err != nil {
+			return p, err
+		}
+		observed, err := s.st.ObservedModels()
+		if err != nil {
+			return p, err
+		}
+		if s.pr != nil {
+			p.PricingEnabled = s.pr.Enabled()
+			p.PricingCatalogCount = s.pr.CatalogCount()
+		}
+		p.ObservedPricing = make([]observedPriceRow, 0, len(observed))
+		if s.pr != nil {
+			res := s.pr.Resolver()
+			for _, m := range observed {
+				row := observedPriceRow{Model: m}
+				if price, ok := res.Lookup(m); ok {
+					row.Priced = true
+					row.Price = price
+				}
+				p.ObservedPricing = append(p.ObservedPricing, row)
+			}
+		} else {
+			for _, m := range observed {
+				p.ObservedPricing = append(p.ObservedPricing, observedPriceRow{Model: m})
+			}
 		}
 	}
 	return p, nil
@@ -374,4 +419,108 @@ func (s *Server) deleteAPIToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	back(w, r, "tokens", "revoked")
+}
+
+func parseRequiredRate(raw, label string) (float64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return 0, fmt.Errorf("Enter a non-negative %s rate.", label)
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return 0, fmt.Errorf("%s rate must be a non-negative finite number.", label)
+	}
+	return v, nil
+}
+
+func parseOptionalRate(raw, label string) (*float64, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		return nil, fmt.Errorf("%s rate must be a non-negative finite number.", label)
+	}
+	return &v, nil
+}
+
+func (s *Server) savePriceOverride(w http.ResponseWriter, r *http.Request) {
+	model := strings.TrimSpace(r.FormValue("model"))
+	if model == "" || len(model) > 300 {
+		s.settingsError(w, r, "pricing", "Model name must be 1 to 300 characters.")
+		return
+	}
+	input, err := parseRequiredRate(r.FormValue("input"), "Input")
+	if err != nil {
+		s.settingsError(w, r, "pricing", err.Error())
+		return
+	}
+	output, err := parseRequiredRate(r.FormValue("output"), "Output")
+	if err != nil {
+		s.settingsError(w, r, "pricing", err.Error())
+		return
+	}
+	cacheRead, err := parseOptionalRate(r.FormValue("cache_read"), "Cache read")
+	if err != nil {
+		s.settingsError(w, r, "pricing", err.Error())
+		return
+	}
+	cacheWrite, err := parseOptionalRate(r.FormValue("cache_write"), "Cache write")
+	if err != nil {
+		s.settingsError(w, r, "pricing", err.Error())
+		return
+	}
+	err = s.st.UpsertPriceOverride(core.ModelPrice{
+		Model:      model,
+		Input:      input,
+		Output:     output,
+		CacheRead:  cacheRead,
+		CacheWrite: cacheWrite,
+		Source:     core.PriceSourceOverride,
+	})
+	if err != nil {
+		s.settingsError(w, r, "pricing", err.Error())
+		return
+	}
+	if s.pr != nil {
+		if err := s.pr.Reload(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	back(w, r, "pricing", "pricing-saved")
+}
+
+func (s *Server) deletePriceOverride(w http.ResponseWriter, r *http.Request) {
+	err := s.st.DeletePriceOverride(r.FormValue("model"))
+	if errors.Is(err, store.ErrNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if s.pr != nil {
+		if err := s.pr.Reload(); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	back(w, r, "pricing", "pricing-deleted")
+}
+
+func (s *Server) refreshPricingCatalog(w http.ResponseWriter, r *http.Request) {
+	if s.pr == nil || !s.pr.Enabled() {
+		s.settingsError(w, r, "pricing", "Live catalog sync is disabled.")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if _, err := s.pr.Sync(ctx); err != nil {
+		s.settingsError(w, r, "pricing", "Could not refresh pricing catalog: "+err.Error())
+		return
+	}
+	back(w, r, "pricing", "pricing-refreshed")
 }

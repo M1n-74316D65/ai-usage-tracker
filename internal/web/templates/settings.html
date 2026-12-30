@@ -7,7 +7,7 @@
       <a href="#dashboard">Dashboard</a>
       {{if .IsAdmin}}<a href="#checks">Checks &amp; alerts</a><a href="#users">Users</a>{{end}}
       <a href="#security">Security</a>
-      {{if .IsAdmin}}<a href="#tokens">API tokens</a>{{end}}
+      {{if .IsAdmin}}<a href="#tokens">API tokens</a><a href="#pricing">Model pricing</a>{{end}}
     </nav>
   </div>
 </div>
@@ -225,6 +225,104 @@
       <div class="field grow"><label for="tk-name">Name</label><input id="tk-name" name="name" required maxlength="80" placeholder="e.g. Home Assistant"></div>
       <button class="btn">Create token</button>
     </form>
+  </div>
+</section>
+
+<section class="band settings-band" id="pricing" aria-labelledby="pr-h">
+  <div class="sheet">
+    <div class="settings-head">
+      <div class="title-row"><h2 id="pr-h">Model pricing</h2><span class="tag">Admin</span></div>
+      <p class="muted small">Rates are per 1M tokens (USD) and apply only to estimated API cost, never billed spend.</p>
+    </div>
+    {{if eq .ErrorAt "pricing"}}<div class="err-strip" role="alert">{{template "icon-alert"}}<span>{{.Error}}</span></div>{{end}}
+    <div class="row-setting">
+      <div>
+        <div class="strong">Pricing catalog</div>
+        <div class="muted small">{{if .PricingEnabled}}{{.PricingCatalogCount}} catalog models loaded · last synced {{ago .PricingSyncedAt}}{{else}}Live catalog sync is disabled · using built-in rates and overrides{{end}}</div>
+      </div>
+      {{if .PricingEnabled}}
+      <form method="post" action="/settings/pricing/refresh"><button class="btn sm">Refresh catalog</button></form>
+      {{end}}
+    </div>
+    {{if .PricingSyncError}}<div class="err-strip" role="alert">{{template "icon-alert"}}<span>Last catalog sync failed: {{.PricingSyncError}}</span></div>{{end}}
+
+    {{if .ObservedPricing}}
+    <div class="stack divided">
+      <div class="title-row spread">
+        <h3>Observed models</h3>
+        <span class="muted small">per 1M tokens (USD)</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table left">
+          <thead><tr><th scope="col">Model</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th><th scope="col">Source</th></tr></thead>
+          <tbody>
+          {{range .ObservedPricing}}
+            <tr>
+              <td class="strong">{{.Model}}</td>
+              {{if .Priced}}
+              <td>{{rate .Price.Input}}</td>
+              <td>{{rate .Price.Output}}</td>
+              <td>{{rate .Price.EffectiveCacheRead}}</td>
+              <td>{{rate .Price.EffectiveCacheWrite}}</td>
+              <td class="muted">{{.Price.Source}}</td>
+              {{else}}
+              <td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">—</td><td class="muted">unpriced</td>
+              {{end}}
+            </tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{end}}
+
+    {{if .PricingOverrides}}
+    <div class="stack divided">
+      <h3>Saved overrides</h3>
+      <div class="table-wrap">
+        <table class="data-table left">
+          <thead><tr><th scope="col">Model</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+          <tbody>
+          {{range .PricingOverrides}}
+            <tr>
+              <td class="strong">{{.Model}}</td>
+              <td>{{rate .Input}}</td>
+              <td>{{rate .Output}}</td>
+              <td>{{if .CacheRead}}{{rate (deref .CacheRead)}}{{else}}<span class="muted">same as input</span>{{end}}</td>
+              <td>{{if .CacheWrite}}{{rate (deref .CacheWrite)}}{{else}}<span class="muted">same as input</span>{{end}}</td>
+              <td>
+                <form method="post" action="/settings/pricing/delete" data-confirm="Remove override for {{.Model}}?">
+                  <input type="hidden" name="model" value="{{.Model}}">
+                  <button class="btn sm btn-ghost-danger">Remove</button>
+                </form>
+              </td>
+            </tr>
+          {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {{end}}
+
+    <div class="stack divided">
+      <h3>Add or update override</h3>
+      <form method="post" action="/settings/pricing/override" class="stack">
+        <div class="field">
+          <label for="pr-model">Model</label>
+          <input id="pr-model" name="model" list="observed-models" required maxlength="300" autocomplete="off" placeholder="e.g. anthropic/claude-sonnet-4-5">
+          <datalist id="observed-models">
+            {{range .ObservedPricing}}<option value="{{.Model}}"></option>{{end}}
+          </datalist>
+        </div>
+        <div class="grid3">
+          <div class="field"><label for="pr-in">Input (USD / 1M)</label><input id="pr-in" name="input" type="number" step="any" min="0" required placeholder="e.g. 3"></div>
+          <div class="field"><label for="pr-out">Output (USD / 1M)</label><input id="pr-out" name="output" type="number" step="any" min="0" required placeholder="e.g. 15"></div>
+          <div class="field"><label for="pr-cr">Cache read (USD / 1M)</label><input id="pr-cr" name="cache_read" type="number" step="any" min="0" placeholder="same as input"></div>
+          <div class="field"><label for="pr-cw">Cache write (USD / 1M)</label><input id="pr-cw" name="cache_write" type="number" step="any" min="0" placeholder="same as input"></div>
+        </div>
+        <div class="inline-form end"><button class="btn btn-primary">Save override</button></div>
+      </form>
+    </div>
   </div>
 </section>
 {{end}}
