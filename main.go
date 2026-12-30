@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/Dukko/ai-usage-tracker/internal/poller"
+	"github.com/Dukko/ai-usage-tracker/internal/pricing"
 	"github.com/Dukko/ai-usage-tracker/internal/secrets"
 	"github.com/Dukko/ai-usage-tracker/internal/store"
 	"github.com/Dukko/ai-usage-tracker/internal/web"
@@ -105,18 +106,26 @@ func run() error {
 			interval = time.Duration(set.PollMinutes) * time.Minute
 		}
 	}
+	pr, err := pricing.New(st, pricing.Config{CatalogURL: env("TRACKER_PRICING_URL", pricing.DefaultCatalogURL)})
+	if err != nil {
+		return err
+	}
 	pl := poller.New(st, box, interval)
 
 	handler, err := web.New(ctx, st, box, pl, web.Config{AdminUser: os.Getenv("TRACKER_USERNAME"), AdminPassword: password, TrustProxy: trustProxy,
-		ProxyHeader: os.Getenv("TRACKER_PROXY_HEADER"), MuseToken: os.Getenv("MUSE_INGEST_TOKEN")})
+		ProxyHeader: os.Getenv("TRACKER_PROXY_HEADER"), MuseToken: os.Getenv("MUSE_INGEST_TOKEN"), Pricing: pr})
 	if err != nil {
 		return err
 	}
 	var wg sync.WaitGroup
-	wg.Add(1)
+	wg.Add(2)
 	go func() {
 		defer wg.Done()
 		pl.Run(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		pr.Run(ctx)
 	}()
 	srv := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second}
 

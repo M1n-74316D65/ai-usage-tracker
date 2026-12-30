@@ -17,7 +17,7 @@ and ChatGPT limits, what your API keys cost per day, and when you'll run out, wi
 - **19 editor themes**: Dracula, One Dark, Catppuccin, Gruvbox, Nord, Tokyo Night, Monokai, Solarized,
   GitHub and Night Owl, in dark and light versions, plus follow-system and a compact layout.
 - **Small and private**: one Go binary or a ~30 MB distroless image, SQLite, credentials encrypted at rest,
-  no telemetry, no external requests except to the providers you add. Works without JavaScript.
+  no telemetry, no external requests except to the providers you add (and the daily model pricing sync, unless `TRACKER_PRICING_URL=off`). Works without JavaScript.
 
 | | | |
 |---|---|---|
@@ -111,7 +111,10 @@ Everything else is in the Settings page. These environment variables cover start
 | `TRACKER_TRUST_PROXY` | `false` | Trust `TRACKER_PROXY_HEADER` or the rightmost `X-Forwarded-For` hop (and `X-Forwarded-Proto`) from a reverse proxy |
 | `TRACKER_PROXY_HEADER` | *(none)* | Optional single-IP client header when `TRACKER_TRUST_PROXY=true` (e.g. `CF-Connecting-IP` for Cloudflare Tunnel). Leave unset for Caddy/Traefik/nginx to use the rightmost `X-Forwarded-For` hop. |
 | `TRACKER_SECRET_KEY` | *(none)* | Passphrase for encrypting credentials using PBKDF2-SHA256 (600,000 rounds) and `$TRACKER_DATA_DIR/secret.salt` (embedded per `AUT2` ciphertext, so data stays decryptable with the passphrase even if `secret.salt` is absent). If unset, a random key is written to `$TRACKER_DATA_DIR/secret.key`. |
+| `TRACKER_PRICING_URL` | `https://models.dev/api.json` | Pricing catalog URL synced daily for estimated API cost at list prices. Set to `off` (or `none`) to disable live sync in offline/air-gapped setups; built-in fallback rates and admin overrides still apply. |
 | `MUSE_INGEST_TOKEN` | *(none)* | Bearer token for Muse's usage pushes to `POST /api/usage/muse`. Unset disables the endpoint. Generate with `openssl rand -hex 32`. |
+
+The dashboard, account pages, and JSON API also show **estimated API cost** at list API prices alongside billed spend, resolved in order: admin overrides (**Settings → Model pricing**), synced catalog, then built-in fallback rates.
 
 ## Adding accounts
 
