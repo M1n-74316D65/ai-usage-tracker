@@ -101,3 +101,54 @@ type Result struct {
 	// Balance is remaining prepaid credit in USD, if the provider reports one.
 	Balance *float64
 }
+
+// Price source values for ModelPrice.Source.
+const (
+	PriceSourceOverride = "override"
+	PriceSourceCatalog  = "catalog"
+	PriceSourceBuiltin  = "builtin"
+)
+
+// ModelPrice holds per-1M-token USD pricing for a single model.
+// CacheRead and CacheWrite are optional pointers so an explicit 0.0 is
+// distinct from an omitted rate (which falls back to Input).
+type ModelPrice struct {
+	Model      string   `json:"model"`
+	Input      float64  `json:"input"`
+	Output     float64  `json:"output"`
+	CacheRead  *float64 `json:"cache_read,omitempty"`
+	CacheWrite *float64 `json:"cache_write,omitempty"`
+	Source     string   `json:"source,omitempty"`
+	UpdatedAt  int64    `json:"updated_at,omitempty"`
+}
+
+// EffectiveCacheRead returns the cache-read rate in USD per 1M tokens,
+// falling back to Input when CacheRead is nil.
+func (p ModelPrice) EffectiveCacheRead() float64 {
+	if p.CacheRead != nil {
+		return *p.CacheRead
+	}
+	return p.Input
+}
+
+// EffectiveCacheWrite returns the cache-write rate in USD per 1M tokens,
+// falling back to Input when CacheWrite is nil.
+func (p ModelPrice) EffectiveCacheWrite() float64 {
+	if p.CacheWrite != nil {
+		return *p.CacheWrite
+	}
+	return p.Input
+}
+
+// CostUSD returns the estimated cost in USD for the given token counts.
+// Negative token counts are clamped to zero.
+func (p ModelPrice) CostUSD(input, output, cacheRead, cacheWrite int64) float64 {
+	in := max(int64(0), input)
+	out := max(int64(0), output)
+	cr := max(int64(0), cacheRead)
+	cw := max(int64(0), cacheWrite)
+	return (float64(in)*p.Input +
+		float64(out)*p.Output +
+		float64(cr)*p.EffectiveCacheRead() +
+		float64(cw)*p.EffectiveCacheWrite()) / 1_000_000
+}
