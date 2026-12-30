@@ -60,6 +60,16 @@ CREATE TABLE IF NOT EXISTS muse_snapshots (
 	received_at                  INTEGER NOT NULL,
 	PRIMARY KEY (account_id, recorded_at)
 );
+CREATE TABLE IF NOT EXISTS model_prices (
+	model       TEXT    NOT NULL,
+	source      TEXT    NOT NULL,
+	input       REAL    NOT NULL,
+	output      REAL    NOT NULL,
+	cache_read  REAL,
+	cache_write REAL,
+	updated_at  INTEGER NOT NULL,
+	PRIMARY KEY (model, source)
+);
 `
 
 type Store struct {
@@ -572,6 +582,51 @@ func (s *Store) ModelTotals(id int64, days int) ([]ModelTotal, error) {
 	for rows.Next() {
 		var m ModelTotal
 		if err := rows.Scan(&m.Model, &m.Input, &m.Output, &m.CacheRead, &m.CacheWrite, &m.Requests); err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, rows.Err()
+}
+
+// DailyUsageRows returns raw per-(day, model) usage rows for one account over the
+// last days UTC days, ordered by day, model.
+func (s *Store) DailyUsageRows(id int64, days int) ([]core.DailyUsage, error) {
+	if days <= 0 {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	since := now.AddDate(0, 0, -(days - 1)).Format(time.DateOnly)
+	today := now.Format(time.DateOnly)
+	rows, err := s.db.Query(`SELECT day, model, input, output, cache_read, cache_write, requests
+		FROM daily_usage WHERE account_id = ? AND day >= ? AND day <= ? ORDER BY day, model`, id, since, today)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []core.DailyUsage
+	for rows.Next() {
+		var u core.DailyUsage
+		if err := rows.Scan(&u.Day, &u.Model, &u.Input, &u.Output, &u.CacheRead, &u.CacheWrite, &u.Requests); err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// ObservedModels returns all distinct model names recorded across accounts,
+// ordered case-insensitively.
+func (s *Store) ObservedModels() ([]string, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT model FROM daily_usage ORDER BY model COLLATE NOCASE`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
