@@ -36,6 +36,11 @@
     <div class="kpi-sub">{{.SpendAccounts}} {{if eq .SpendAccounts 1}}account{{else}}accounts{{end}}{{if gt .SpendToday 0.0}} · {{money .SpendToday}} today{{end}}</div>
   </div>
   <div class="kpi">
+    <div class="kpi-label">Est. API cost · {{.RangeLabel}}</div>
+    <div class="kpi-value">{{if .AnyEstSpend}}{{money .EstSpend}}{{else}}–{{end}}</div>
+    <div class="kpi-sub">at list API prices{{if and .AnyEstSpend (gt .EstSpendToday 0.0)}} · {{money .EstSpendToday}} today{{end}}{{if .EstUnpriced}} · partial{{end}}</div>
+  </div>
+  <div class="kpi">
     <div class="kpi-label">Tokens · {{.RangeLabel}}</div>
     <div class="kpi-value">{{tokens .Tokens}}</div>
     <div class="kpi-sub">API and local sessions</div>
@@ -119,6 +124,7 @@
           <th scope="col">Account</th>
           <th scope="col">Today</th>
           <th scope="col">{{.RangeLabel}}</th>
+          <th scope="col">Est. API</th>
           <th scope="col">Tokens</th>
           <th scope="col">Balance / Limit</th>
           <th scope="col">{{$days}}-day activity</th>
@@ -134,6 +140,7 @@
           </td>
           <td>{{if .AnyCost}}{{money .CostToday}}{{else}}<span class="muted">—</span>{{end}}</td>
           <td>{{if .AnyCost}}{{money .CostRange}}{{else}}<span class="muted">—</span>{{end}}</td>
+          <td>{{if .AnyEstCost}}<span title="{{money .EstCostToday}} today at list API prices{{if gt .UnpricedModels 0}} · {{.UnpricedModels}} unpriced {{if eq .UnpricedModels 1}}model{{else}}models{{end}}{{end}}">{{money .EstCostRange}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
           <td>{{tokens .TokensRange}}</td>
           <td>{{if .Balance}}{{money (deref .Balance)}}{{if .Quotas}} · {{pct (index .Quotas 0).UsedPercent}}{{end}}{{else if .Quotas}}{{pct (index .Quotas 0).UsedPercent}}{{else}}<span class="muted">—</span>{{end}}</td>
           <td>{{if .ActivitySpark}}{{.ActivitySpark}}{{else}}<span class="muted">—</span>{{end}}</td>

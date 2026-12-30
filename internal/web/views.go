@@ -35,28 +35,40 @@ type bar struct {
 	Class string
 }
 
+type dayRow struct {
+	store.DayTotal
+	EstUSD float64
+	HasEst bool
+}
+
 type accountView struct {
 	store.Account
-	ProviderLabel string
-	Kind          string // "sub", "api" or "push"
-	IsOAuth       bool
-	IsPush        bool
-	IsSub         bool // card shows limit windows instead of spend/tokens
-	IsSnapshot    bool // fed by a provider that pushes snapshots (Muse)
-	Quotas        []quotaView
-	Spark         template.HTML
-	SparkLabel    string
-	SparkShort    string
-	ActivitySpark template.HTML
-	RangeDays     int
-	CostToday     float64
-	CostRange     float64
-	TokensRange   int64
-	AnyCost       bool
-	Bars          []bar
-	Forecast      *spendForecast
-	NeedsAction   bool
-	daily         []store.DayTotal
+	ProviderLabel  string
+	Kind           string // "sub", "api" or "push"
+	IsOAuth        bool
+	IsPush         bool
+	IsSub          bool // card shows limit windows instead of spend/tokens
+	IsSnapshot     bool // fed by a provider that pushes snapshots (Muse)
+	Quotas         []quotaView
+	Spark          template.HTML
+	SparkLabel     string
+	SparkShort     string
+	ActivitySpark  template.HTML
+	RangeDays      int
+	CostToday      float64
+	CostRange      float64
+	TokensRange    int64
+	AnyCost        bool
+	EstCostToday   float64
+	EstCostRange   float64
+	AnyEstCost     bool
+	UnpricedModels int
+	Bars           []bar
+	Forecast       *spendForecast
+	NeedsAction    bool
+	daily          []store.DayTotal
+	estDaily       map[string]float64
+	estHasDay      map[string]bool
 }
 
 var windowWords = map[string]string{"5h": "5-hour", "7d": "Weekly", "1d": "Daily", "24h": "Daily", "30d": "Monthly",
@@ -187,6 +199,33 @@ func (s *Server) buildView(a store.Account, o viewOpts) (accountView, error) {
 		v.TokensRange += d.Tokens()
 	}
 	v.CostToday = days[len(days)-1].USD
+	if s.pr != nil {
+		res := s.pr.Resolver()
+		usageRows, err := s.st.DailyUsageRows(a.ID, o.days)
+		if err != nil {
+			return v, err
+		}
+		today := days[len(days)-1].Day
+		unpriced := map[string]bool{}
+		for _, u := range usageRows {
+			if est, ok := res.Estimate(u); ok {
+				if v.estDaily == nil {
+					v.estDaily = make(map[string]float64)
+					v.estHasDay = make(map[string]bool)
+				}
+				v.estDaily[u.Day] += est
+				v.estHasDay[u.Day] = true
+				v.EstCostRange += est
+				v.AnyEstCost = true
+				if u.Day == today {
+					v.EstCostToday += est
+				}
+			} else if u.Input+u.Output+u.CacheRead+u.CacheWrite > 0 {
+				unpriced[u.Model] = true
+			}
+		}
+		v.UnpricedModels = len(unpriced)
+	}
 	if !o.skipCharts {
 		v.daily = days
 		if !o.detail {
@@ -454,7 +493,7 @@ func dayLabel(day string) string {
 
 // detailChart is the account page's 30-day chart plus a 14-day forecast.
 type detailChart struct {
-	Metric   string // "spend" or "tokens"
+	Metric   string // "spend", "est. API cost" or "tokens"
 	Bars     []bar
 	Axis     []string // top to bottom
 	Start    string
@@ -463,18 +502,27 @@ type detailChart struct {
 	OverFrom string // forecast date the limit is passed, if any
 }
 
-func buildDetailChart(days []store.DayTotal, metric string, f *spendForecast) detailChart {
-	c := detailChart{Metric: metric, Start: dayLabel(days[0].Day)}
-	money := metric == "spend"
-	val := func(d store.DayTotal) float64 {
-		if money {
+func buildDetailChart(days []dayRow, metric string, f *spendForecast) detailChart {
+	isEst := metric == "est"
+	labelMetric := metric
+	if isEst {
+		labelMetric = "est. API cost"
+	}
+	c := detailChart{Metric: labelMetric, Start: dayLabel(days[0].Day)}
+	money := metric == "spend" || isEst
+	val := func(d dayRow) float64 {
+		switch {
+		case isEst:
+			return d.EstUSD
+		case metric == "spend":
 			return d.USD
+		default:
+			return float64(d.Tokens())
 		}
-		return float64(d.Tokens())
 	}
 	// Tokens per dollar over the basis period scale the forecast in token mode.
 	fc := 0.0
-	if f != nil && f.Rate > 0 {
+	if !isEst && f != nil && f.Rate > 0 {
 		c.HasFc = true
 		fc = f.Rate
 		if !money {
@@ -686,6 +734,25 @@ func shortMoney(f float64) string {
 	}
 }
 
+func formatRate(f float64) string {
+	if f == 0 {
+		return "$0"
+	}
+	var s string
+	switch {
+	case f < 0.1:
+		s = strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.4f", f), "0"), ".")
+	case f < 1:
+		s = strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.3f", f), "0"), ".")
+	default:
+		return fmt.Sprintf("$%.2f", f)
+	}
+	if s == "" || s == "0" {
+		return "$0"
+	}
+	return "$" + s
+}
+
 // browserName gives a short "Firefox on Linux" style label for a session.
 func browserName(ua string) string {
 	browser, osName := "Browser", ""
@@ -721,6 +788,7 @@ func browserName(ua string) string {
 
 var funcs = template.FuncMap{
 	"money":   money,
+	"rate":    formatRate,
 	"tokens":  tokens,
 	"ago":     ago,
 	"pct":     func(f float64) string { return fmt.Sprintf("%.0f%%", f) },

@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -370,3 +371,81 @@ func TestAccountTemplateDetailsPanel(t *testing.T) {
 		})
 	}
 }
+
+func TestEstimatedCostMixedPricedAndUnpriced(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	id, err := e.st.CreateAccount("OpenCode laptop", "opencode", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	today := time.Now().UTC().Format(time.DateOnly)
+	if err := e.st.SaveResult(id, &core.Result{
+		Costs: []core.DailyCost{{Day: today, USD: 0}},
+		Usage: []core.DailyUsage{
+			{Day: today, Model: "anthropic/claude-sonnet-4-5", Input: 1_000_000, Output: 500_000, Requests: 3}, // $3 + $7.50 = $10.50
+			{Day: today, Model: "ollama/local-unpriced", Input: 500_000, Requests: 2},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	acct, err := e.st.GetAccount(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	v, err := e.s.buildView(acct, viewOpts{days: 30, detail: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v.AnyCost || v.CostRange != 0 || v.CostToday != 0 {
+		t.Fatalf("billed spend touched: AnyCost=%v CostRange=%v CostToday=%v", v.AnyCost, v.CostRange, v.CostToday)
+	}
+	if !v.AnyEstCost {
+		t.Fatal("expected AnyEstCost == true")
+	}
+	if math.Abs(v.EstCostToday-10.50) >= 1e-6 {
+		t.Fatalf("EstCostToday = %v, want 10.50", v.EstCostToday)
+	}
+	if math.Abs(v.EstCostRange-10.50) >= 1e-6 {
+		t.Fatalf("EstCostRange = %v, want 10.50", v.EstCostRange)
+	}
+	if v.UnpricedModels != 1 {
+		t.Fatalf("UnpricedModels = %d, want 1", v.UnpricedModels)
+	}
+	if !v.estHasDay[today] || math.Abs(v.estDaily[today]-10.50) >= 1e-6 {
+		t.Fatalf("estDaily[%s] = (%v, %v), want (10.50, true)", today, v.estDaily[today], v.estHasDay[today])
+	}
+}
+
+func TestBuildDetailChartEstMetric(t *testing.T) {
+	yesterday := time.Now().UTC().AddDate(0, 0, -1).Format(time.DateOnly)
+	today := time.Now().UTC().Format(time.DateOnly)
+	rows := []dayRow{
+		{DayTotal: store.DayTotal{Day: yesterday, Input: 1000}, EstUSD: 1.25, HasEst: true},
+		{DayTotal: store.DayTotal{Day: today, Input: 2000}, EstUSD: 4.50, HasEst: true},
+	}
+
+	c := buildDetailChart(rows, "est", nil)
+	if c.Metric != "est. API cost" {
+		t.Fatalf("Metric = %q, want %q", c.Metric, "est. API cost")
+	}
+	if c.HasFc {
+		t.Fatal("HasFc = true, want false for est metric")
+	}
+	if len(c.Bars) != len(rows) {
+		t.Fatalf("Bars len = %d, want %d", len(c.Bars), len(rows))
+	}
+	if !strings.Contains(c.Bars[0].Title, "$1.25") {
+		t.Errorf("bar 0 title = %q, want $1.25", c.Bars[0].Title)
+	}
+	if !strings.Contains(c.Bars[1].Title, "$4.50") {
+		t.Errorf("bar 1 title = %q, want $4.50", c.Bars[1].Title)
+	}
+
+	// Even when a billed spend forecast is passed, est metric must omit forecast bars.
+	c2 := buildDetailChart(rows, "est", &spendForecast{Basis: 7, Rate: 5.0})
+	if c2.HasFc || len(c2.Bars) != len(rows) {
+		t.Fatalf("est metric with non-nil forecast: HasFc=%v bars=%d", c2.HasFc, len(c2.Bars))
+	}
+}
+

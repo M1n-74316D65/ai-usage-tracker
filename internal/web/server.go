@@ -28,6 +28,7 @@ import (
 
 	"github.com/Dukko/ai-usage-tracker/internal/core"
 	"github.com/Dukko/ai-usage-tracker/internal/poller"
+	"github.com/Dukko/ai-usage-tracker/internal/pricing"
 	"github.com/Dukko/ai-usage-tracker/internal/providers"
 	"github.com/Dukko/ai-usage-tracker/internal/push"
 	"github.com/Dukko/ai-usage-tracker/internal/secrets"
@@ -47,11 +48,12 @@ type pending struct {
 
 // Config holds start-up options.
 type Config struct {
-	AdminUser     string // username for the admin created from AdminPassword
-	AdminPassword string // TRACKER_PASSWORD: creates the first admin if there are no users
-	TrustProxy    bool   // trust configured proxy header / X-Forwarded-* headers
-	ProxyHeader   string // TRACKER_PROXY_HEADER: optional single-IP header (e.g. CF-Connecting-IP); defaults to rightmost X-Forwarded-For hop
-	MuseToken     string // MUSE_INGEST_TOKEN: bearer token for POST /api/usage/muse
+	AdminUser     string           // username for the admin created from AdminPassword
+	AdminPassword string           // TRACKER_PASSWORD: creates the first admin if there are no users
+	TrustProxy    bool             // trust configured proxy header / X-Forwarded-* headers
+	ProxyHeader   string           // TRACKER_PROXY_HEADER: optional single-IP header (e.g. CF-Connecting-IP); defaults to rightmost X-Forwarded-For hop
+	MuseToken     string           // MUSE_INGEST_TOKEN: bearer token for POST /api/usage/muse
+	Pricing       *pricing.Service // optional model pricing service; defaults to offline built-ins when nil
 }
 
 type Server struct {
@@ -59,6 +61,7 @@ type Server struct {
 	st          *store.Store
 	box         *secrets.Box
 	pl          *poller.Poller
+	pr          *pricing.Service
 	publicURL   string
 	trustProxy  bool
 	proxyHeader string
@@ -82,7 +85,15 @@ func New(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poll
 }
 
 func newServer(ctx context.Context, st *store.Store, box *secrets.Box, pl *poller.Poller, cfg Config) (*Server, http.Handler, error) {
-	s := &Server{ctx: ctx, st: st, box: box, pl: pl, pages: map[string]*template.Template{}, pending: map[string]pending{},
+	pr := cfg.Pricing
+	if pr == nil {
+		var err error
+		pr, err = pricing.New(st, pricing.Config{CatalogURL: "off"})
+		if err != nil {
+			return nil, nil, fmt.Errorf("init pricing: %w", err)
+		}
+	}
+	s := &Server{ctx: ctx, st: st, box: box, pl: pl, pr: pr, pages: map[string]*template.Template{}, pending: map[string]pending{},
 		publicURL: strings.TrimRight(os.Getenv("TRACKER_PUBLIC_URL"), "/"), trustProxy: cfg.TrustProxy,
 		proxyHeader: strings.TrimSpace(cfg.ProxyHeader), museToken: strings.TrimSpace(cfg.MuseToken), lim: newLimiter()}
 	if s.museToken == "" {
@@ -411,6 +422,10 @@ type dashboardPage struct {
 	SpendToday    float64
 	SpendAccounts int
 	SpendShares   []spendShare
+	EstSpend      float64
+	EstSpendToday float64
+	AnyEstSpend   bool
+	EstUnpriced   bool
 	Tokens        int64
 	Closest       *closest
 	Attention     int
@@ -503,6 +518,14 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request) {
 			p.Spend += v.CostRange
 			p.SpendAccounts++
 		}
+		if v.AnyEstCost {
+			p.EstSpend += v.EstCostRange
+			p.EstSpendToday += v.EstCostToday
+			p.AnyEstSpend = true
+		}
+		if v.UnpricedModels > 0 {
+			p.EstUnpriced = true
+		}
 	}
 	p.SpendShares, p.SpendToday = computeSpendShares(p.API, p.Spend)
 	s.render(w, r, "dashboard", "Dashboard", "dashboard", p)
@@ -525,7 +548,10 @@ func (s *Server) accountsList(w http.ResponseWriter, r *http.Request) {
 
 type modelRow struct {
 	store.ModelTotal
-	Share template.CSS
+	Share  template.CSS
+	EstUSD float64
+	Priced bool
+	Price  core.ModelPrice
 }
 
 type accountPage struct {
@@ -536,7 +562,7 @@ type accountPage struct {
 	Metrics   []option
 	Bases     []option
 	Models    []modelRow
-	Days      []store.DayTotal // newest first
+	Days      []dayRow // newest first
 	Interval  string
 	Warn      int
 	CredLabel string
@@ -606,26 +632,61 @@ func (s *Server) accountDetail(w http.ResponseWriter, r *http.Request) {
 	}
 
 	days := v.daily[max(0, len(v.daily)-30):]
+	dayRows := make([]dayRow, len(days))
 	var tok30, req30 int64
-	for _, d := range days {
+	for i, d := range days {
+		dayRows[i] = dayRow{
+			DayTotal: d,
+			EstUSD:   v.estDaily[d.Day],
+			HasEst:   v.estHasDay[d.Day],
+		}
 		tok30 += d.Tokens()
 		req30 += d.Requests
 	}
-	for i := len(days) - 1; i >= 0; i-- {
-		p.Days = append(p.Days, days[i])
+	for i := len(dayRows) - 1; i >= 0; i-- {
+		p.Days = append(p.Days, dayRows[i])
 	}
+	reqMetric := r.URL.Query().Get("metric")
 	metric := "tokens"
-	if v.AnyCost && r.URL.Query().Get("metric") != "tokens" {
+	switch {
+	case reqMetric == "spend" && v.AnyCost:
 		metric = "spend"
+	case reqMetric == "est" && v.AnyEstCost:
+		metric = "est"
+	case reqMetric == "tokens":
+		metric = "tokens"
+	case v.AnyCost:
+		metric = "spend"
+	case v.AnyEstCost:
+		metric = "est"
 	}
-	p.Chart = buildDetailChart(days, metric, v.Forecast)
+	p.Chart = buildDetailChart(dayRows, metric, v.Forecast)
 	link := func(metric string, basis int) string {
 		return fmt.Sprintf("/accounts/%d?metric=%s&basis=%d#chart", a.ID, metric, basis)
 	}
+	if v.AnyCost || v.AnyEstCost {
+		if v.AnyCost {
+			p.Metrics = append(p.Metrics, option{"Spend", link("spend", basis), metric == "spend"})
+		}
+		if v.AnyEstCost {
+			p.Metrics = append(p.Metrics, option{"Est. API", link("est", basis), metric == "est"})
+		}
+		p.Metrics = append(p.Metrics, option{"Tokens", link("tokens", basis), metric == "tokens"})
+	}
 	if v.AnyCost {
-		p.Metrics = []option{{"Spend", link("spend", basis), metric == "spend"}, {"Tokens", link("tokens", basis), metric == "tokens"}}
 		p.Bases = []option{{"7 days", link(metric, 7) + "", basis == 7}, {"30 days", link(metric, 30), basis == 30}}
 		p.Tiles = append(p.Tiles, tile{"Today", money(v.CostToday), "UTC day so far", ""}, tile{"Last 30 days", money(v.CostRange), "spend", ""})
+	}
+	if v.AnyEstCost {
+		sub := "at list API prices"
+		if v.EstCostToday > 0 && v.UnpricedModels > 0 {
+			sub = fmt.Sprintf("%s today · %d unpriced", money(v.EstCostToday), v.UnpricedModels)
+		} else if v.EstCostToday > 0 {
+			sub = fmt.Sprintf("%s today · at list API prices", money(v.EstCostToday))
+		} else if v.UnpricedModels > 0 {
+			sub = fmt.Sprintf("%d unpriced", v.UnpricedModels)
+		}
+		p.Tiles = append(p.Tiles, tile{"Est. API cost · 30d", money(v.EstCostRange), sub, ""})
 	}
 	p.Tiles = append(p.Tiles, tile{"Tokens · 30 days", tokens(tok30), fmt.Sprintf("%s requests", tokens(req30)), ""})
 	if a.Balance != nil {
@@ -648,12 +709,25 @@ func (s *Server) accountDetail(w http.ResponseWriter, r *http.Request) {
 	for _, m := range models {
 		maxTok = max(maxTok, m.Tokens())
 	}
+	var res *pricing.Resolver
+	if s.pr != nil {
+		res = s.pr.Resolver()
+	}
 	for _, m := range models {
 		share := 0.0
 		if maxTok > 0 {
 			share = float64(m.Tokens()) / float64(maxTok) * 100
 		}
-		p.Models = append(p.Models, modelRow{m, template.CSS(fmt.Sprintf("width:%.1f%%", share))})
+		row := modelRow{
+			ModelTotal: m,
+			Share:      template.CSS(fmt.Sprintf("width:%.1f%%", share)),
+		}
+		if price, ok := res.Lookup(m.Model); ok {
+			row.Priced = true
+			row.Price = price
+			row.EstUSD = price.CostUSD(m.Input, m.Output, m.CacheRead, m.CacheWrite)
+		}
+		p.Models = append(p.Models, row)
 	}
 	s.renderAccount(w, r, a.ID, a.Name, p)
 }
@@ -876,17 +950,19 @@ type apiQuota struct {
 }
 
 type apiAccount struct {
-	ID        int64      `json:"id"`
-	Name      string     `json:"name"`
-	Provider  string     `json:"provider"`
-	Plan      string     `json:"plan,omitempty"`
-	LastPoll  int64      `json:"last_poll"`
-	LastError string     `json:"last_error,omitempty"`
-	Quotas    []apiQuota `json:"quotas,omitempty"`
-	CostToday *float64   `json:"cost_today_usd,omitempty"`
-	Cost30d   *float64   `json:"cost_30d_usd,omitempty"`
-	Tokens30d *int64     `json:"tokens_30d,omitempty"`
-	Balance   *float64   `json:"balance_usd,omitempty"`
+	ID           int64      `json:"id"`
+	Name         string     `json:"name"`
+	Provider     string     `json:"provider"`
+	Plan         string     `json:"plan,omitempty"`
+	LastPoll     int64      `json:"last_poll"`
+	LastError    string     `json:"last_error,omitempty"`
+	Quotas       []apiQuota `json:"quotas,omitempty"`
+	CostToday    *float64   `json:"cost_today_usd,omitempty"`
+	Cost30d      *float64   `json:"cost_30d_usd,omitempty"`
+	EstCostToday *float64   `json:"est_cost_today_usd,omitempty"`
+	EstCost30d   *float64   `json:"est_cost_30d_usd,omitempty"`
+	Tokens30d    *int64     `json:"tokens_30d,omitempty"`
+	Balance      *float64   `json:"balance_usd,omitempty"`
 }
 
 func (s *Server) apiAccounts(w http.ResponseWriter, r *http.Request) {
@@ -909,6 +985,9 @@ func (s *Server) apiAccounts(w http.ResponseWriter, r *http.Request) {
 		}
 		if !v.IsSub {
 			item.CostToday, item.Cost30d, item.Tokens30d = &v.CostToday, &v.CostRange, &v.TokensRange
+			if v.AnyEstCost {
+				item.EstCostToday, item.EstCost30d = &v.EstCostToday, &v.EstCostRange
+			}
 		}
 		out = append(out, item)
 	}

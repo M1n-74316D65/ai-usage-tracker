@@ -131,13 +131,15 @@
     {{if .Models}}
     <div class="table-wrap">
       <table class="data-table">
-        <thead><tr><th scope="col">Model</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache</th><th scope="col">Tokens</th></tr></thead>
+        <thead><tr><th scope="col">Model</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache</th><th scope="col">Tokens</th><th scope="col">Est. API cost</th></tr></thead>
         <tbody>{{range .Models}}<tr>
           <td><div class="strong">{{.Model}}</div><div class="share"><span style="{{.Share}}"></span></div></td>
           <td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens .CacheRead}} / {{tokens .CacheWrite}}</td><td class="strong">{{tokens .Tokens}}</td>
+          <td>{{if .Priced}}<span title="{{rate .Price.Input}} in / {{rate .Price.Output}} out / {{rate .Price.EffectiveCacheRead}} cache read / {{rate .Price.EffectiveCacheWrite}} cache write per 1M ({{.Price.Source}})">{{money .EstUSD}}</span>{{else}}<span class="muted">—</span>{{end}}</td>
         </tr>{{end}}</tbody>
       </table>
     </div>
+    {{if gt .UnpricedModels 0}}<p class="muted small footnote">{{.UnpricedModels}} {{if eq .UnpricedModels 1}}model has{{else}}models have{{end}} no price yet and {{if eq .UnpricedModels 1}}is{{else}}are{{end}} excluded from estimated API cost.{{if .CanEdit}} <a href="/settings#pricing">Manage model pricing</a>.{{end}}</p>{{end}}
     {{else}}<p class="muted small">No per-model usage in the last 30 days.</p>{{end}}
   </section>
   <aside class="split-side">
@@ -158,8 +160,8 @@
   <summary><h2>Daily numbers</h2></summary>
   <div class="table-wrap">
     <table class="data-table">
-      <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Cost</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th></tr></thead>
-      <tbody>{{range .Days}}<tr><td>{{.Day}}</td><td>{{money .USD}}</td><td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens .CacheRead}}</td><td>{{tokens .CacheWrite}}</td></tr>{{end}}</tbody>
+      <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Cost</th><th scope="col">Est. API</th><th scope="col">Requests</th><th scope="col">Input</th><th scope="col">Output</th><th scope="col">Cache read</th><th scope="col">Cache write</th></tr></thead>
+      <tbody>{{range .Days}}<tr><td>{{.Day}}</td><td>{{money .USD}}</td><td>{{if .HasEst}}{{money .EstUSD}}{{else}}<span class="muted">—</span>{{end}}</td><td>{{tokens .Requests}}</td><td>{{tokens .Input}}</td><td>{{tokens .Output}}</td><td>{{tokens .CacheRead}}</td><td>{{tokens .CacheWrite}}</td></tr>{{end}}</tbody>
     </table>
   </div>
 </details>

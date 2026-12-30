@@ -1083,3 +1083,124 @@ func TestReviewFixesLayoutAndThemeHierarchy(t *testing.T) {
 		t.Error("/accounts missing data-table full-band")
 	}
 }
+
+func TestEstimatedAPICostUIAndJSON(t *testing.T) {
+	e := newEnv(t, Config{AdminPassword: "correct horse"})
+	today := time.Now().UTC().Format(time.DateOnly)
+
+	pushID, err := e.st.CreateAccount("OpenCode laptop", "opencode", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveResult(pushID, &core.Result{
+		Costs: []core.DailyCost{{Day: today, USD: 0}},
+		Usage: []core.DailyUsage{
+			{Day: today, Model: "claude-sonnet-4-5", Input: 1_000_000, Output: 1_000_000, Requests: 10}, // $3 + $15 = $18.00
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	apiID, err := e.st.CreateAccount("OpenRouter", "openrouter", []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SaveResult(apiID, &core.Result{
+		Costs: []core.DailyCost{{Day: today, USD: 5.00}},
+		Usage: []core.DailyUsage{
+			{Day: today, Model: "gpt-4o", Input: 1_000_000, Requests: 5}, // $2.50
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	c := e.login("admin", "correct horse", "10.0.0.1")
+
+	// Dashboard: actual Spend stays $5.00 while Est. API cost shows $20.50.
+	dash := e.do("GET", "/", "10.0.0.1", c, nil)
+	if dash.Code != http.StatusOK {
+		t.Fatalf("GET /: %d %s", dash.Code, dash.Body.String())
+	}
+	dashBody := dash.Body.String()
+	if m := templateErr.FindString(dashBody); m != "" {
+		t.Fatalf("GET /: template error %q", m)
+	}
+	for _, want := range []string{"Est. API cost", "$20.50", "$5.00"} {
+		if !strings.Contains(dashBody, want) {
+			t.Errorf("GET / missing %q", want)
+		}
+	}
+	if strings.Contains(dashBody, "$25.50") {
+		t.Error("GET / mixed estimated API cost into billed Spend ($25.50)")
+	}
+
+	// Push account page: shows est API cost KPI, metric toggle, and daily est chart.
+	pushPage := e.do("GET", fmt.Sprintf("/accounts/%d", pushID), "10.0.0.1", c, nil)
+	if pushPage.Code != http.StatusOK {
+		t.Fatalf("GET /accounts/%d: %d %s", pushID, pushPage.Code, pushPage.Body.String())
+	}
+	pushBody := pushPage.Body.String()
+	if m := templateErr.FindString(pushBody); m != "" {
+		t.Fatalf("GET /accounts/%d: template error %q", pushID, m)
+	}
+	for _, want := range []string{"Est. API cost", "$18.00", "?metric=est", "?metric=tokens", "Daily est. API cost"} {
+		if !strings.Contains(pushBody, want) {
+			t.Errorf("GET /accounts/%d missing %q", pushID, want)
+		}
+	}
+
+	// API account page with ?metric=est: 200 OK, no template errors, By model shows $2.50.
+	apiPage := e.do("GET", fmt.Sprintf("/accounts/%d?metric=est", apiID), "10.0.0.1", c, nil)
+	if apiPage.Code != http.StatusOK {
+		t.Fatalf("GET /accounts/%d?metric=est: %d %s", apiID, apiPage.Code, apiPage.Body.String())
+	}
+	apiBody := apiPage.Body.String()
+	if m := templateErr.FindString(apiBody); m != "" {
+		t.Fatalf("GET /accounts/%d?metric=est: template error %q", apiID, m)
+	}
+	if !strings.Contains(apiBody, "By model") || !strings.Contains(apiBody, "$2.50") {
+		t.Errorf("GET /accounts/%d?metric=est missing By model $2.50", apiID)
+	}
+
+	// JSON API: billed cost and estimated cost stay separate.
+	apiResp := e.do("GET", "/api/accounts", "10.0.0.1", c, nil)
+	if apiResp.Code != http.StatusOK {
+		t.Fatalf("GET /api/accounts: %d %s", apiResp.Code, apiResp.Body.String())
+	}
+	var got []apiAccount
+	if err := json.Unmarshal(apiResp.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode /api/accounts: %v", err)
+	}
+	byID := map[int64]apiAccount{}
+	for _, a := range got {
+		byID[a.ID] = a
+	}
+	pAcct, ok := byID[pushID]
+	if !ok {
+		t.Fatalf("missing push account %d", pushID)
+	}
+	if pAcct.Cost30d == nil || *pAcct.Cost30d != 0 {
+		t.Fatalf("push cost_30d_usd = %v, want 0", pAcct.Cost30d)
+	}
+	if pAcct.EstCost30d == nil || *pAcct.EstCost30d != 18.0 {
+		t.Fatalf("push est_cost_30d_usd = %v, want 18.0", pAcct.EstCost30d)
+	}
+	if pAcct.EstCostToday == nil || *pAcct.EstCostToday != 18.0 {
+		t.Fatalf("push est_cost_today_usd = %v, want 18.0", pAcct.EstCostToday)
+	}
+
+	aAcct, ok := byID[apiID]
+	if !ok {
+		t.Fatalf("missing api account %d", apiID)
+	}
+	if aAcct.Cost30d == nil || *aAcct.Cost30d != 5.0 {
+		t.Fatalf("api cost_30d_usd = %v, want 5.0", aAcct.Cost30d)
+	}
+	if aAcct.EstCost30d == nil || *aAcct.EstCost30d != 2.5 {
+		t.Fatalf("api est_cost_30d_usd = %v, want 2.5", aAcct.EstCost30d)
+	}
+	if aAcct.EstCostToday == nil || *aAcct.EstCostToday != 2.5 {
+		t.Fatalf("api est_cost_today_usd = %v, want 2.5", aAcct.EstCostToday)
+	}
+}
+
