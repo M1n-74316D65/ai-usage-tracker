@@ -14,9 +14,21 @@ var (
 		regexp.MustCompile(`-\d{4}$`),
 		regexp.MustCompile(`-latest$`),
 	}
+	effortSuffixPattern  = regexp.MustCompile(`-(xhigh|high|medium|low|minimal|max|tiered|thinking)$`)
 	dotVersionPattern    = regexp.MustCompile(`(\d)\.(\d)`)
 	hyphenVersionPattern = regexp.MustCompile(`(\d)-(\d)`)
 )
+
+// modelAliases maps virtual orchestrator/worker model IDs to their canonical
+// API model IDs so they resolve through overrides, catalog, and builtin prices.
+var modelAliases = map[string]string{
+	"gemini-flash-worker-agy":        "gemini-4-hydrogen",
+	"gemini-pro-orchestrator":        "gemini-4-carbon",
+	"gemini-pro-orchestrator-carbon": "gemini-4-carbon",
+	"gemini-pro-orchestrator-neon":   "gemini-4-neon",
+	"gemini-pro-orchestrator-g1-pro": "gemini-4-neon",
+	"gemini-pro-orchestrator-argon":  "gemini-4-argon",
+}
 
 // Resolver is an immutable, concurrency-safe model price lookup table with
 // precedence overrides > catalog > builtin.
@@ -139,7 +151,40 @@ func candidateKeys(raw string) []string {
 	}
 	out = append(out, stripped...)
 
-	// 5. Try dot<->hyphen minor-version swaps on all candidates from steps 1-4.
+	// 5. Iteratively strip trailing effort/tier suffixes (and any newly exposed
+	// date/version suffixes) up to 4 passes, preserving intermediates.
+	withEffort := make([]string, len(out))
+	copy(withEffort, out)
+	for _, c := range withEffort {
+		cur := c
+		for range 4 {
+			next := effortSuffixPattern.ReplaceAllString(cur, "")
+			if next == cur {
+				for _, re := range dateSuffixPatterns {
+					if re.MatchString(cur) {
+						next = re.ReplaceAllString(cur, "")
+						break
+					}
+				}
+			}
+			if next == cur || next == "" {
+				break
+			}
+			add(&out, next)
+			cur = next
+		}
+	}
+
+	// 6. Expand virtual orchestrator/worker model aliases to canonical API model IDs.
+	withAliases := make([]string, len(out))
+	copy(withAliases, out)
+	for _, c := range withAliases {
+		if target, ok := modelAliases[c]; ok {
+			add(&out, target)
+		}
+	}
+
+	// 7. Try dot<->hyphen minor-version swaps on all candidates from steps 1-6.
 	all := make([]string, len(out))
 	copy(all, out)
 	for _, c := range all {

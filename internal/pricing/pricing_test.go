@@ -385,6 +385,106 @@ func TestResolverLookup(t *testing.T) {
 	}
 }
 
+func TestResolverAntigravityModels(t *testing.T) {
+	catalog := []core.ModelPrice{
+		{Model: "claude-opus-5-5", Input: 4.1, Output: 20.1, CacheRead: floatPtr(0.21), CacheWrite: floatPtr(5.1), Source: core.PriceSourceCatalog},
+		{Model: "gemini-4-carbon", Input: 4.2, Output: 20.2, CacheRead: floatPtr(0.22), Source: core.PriceSourceCatalog},
+		{Model: "gemini-4-neon", Input: 3.1, Output: 15.1, CacheRead: floatPtr(0.16), Source: core.PriceSourceCatalog},
+		{Model: "gemini-4-hydrogen", Input: 1.6, Output: 7.6, CacheRead: floatPtr(0.08), Source: core.PriceSourceCatalog},
+		{Model: "gemini-helium", Input: 1.7, Output: 7.7, CacheRead: floatPtr(0.09), Source: core.PriceSourceCatalog},
+		{Model: "qwen-max", Input: 2.0, Output: 6.0, Source: core.PriceSourceCatalog},
+		{Model: "qwen", Input: 0.5, Output: 1.5, Source: core.PriceSourceCatalog},
+	}
+	overrides := []core.ModelPrice{
+		{Model: "antigravity/gemini-pro-orchestrator", Input: 9.99, Output: 19.99, Source: core.PriceSourceOverride},
+	}
+
+	models := []struct {
+		query     string
+		wantModel string
+		wantCatIn float64
+		wantBuilt float64
+		wantOut   float64
+		wantCR    float64
+		wantCW    *float64
+	}{
+		{"antigravity/claude-opus-5-5-high", "claude-opus-5-5", 4.1, 4.00, 20.00, 0.20, floatPtr(5.00)},
+		{"antigravity/claude-opus-5-5-medium", "claude-opus-5-5", 4.1, 4.00, 20.00, 0.20, floatPtr(5.00)},
+		{"antigravity/gemini-4-carbon-high", "gemini-4-carbon", 4.2, 4.00, 20.00, 0.20, nil},
+		{"antigravity/gemini-4-hydrogen-high", "gemini-4-hydrogen", 1.6, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-4-hydrogen-medium", "gemini-4-hydrogen", 1.6, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-4-hydrogen-tiered-high", "gemini-4-hydrogen", 1.6, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-4-hydrogen-tiered-xhigh", "gemini-4-hydrogen", 1.6, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-4-neon-high", "gemini-4-neon", 3.1, 3.00, 15.00, 0.15, nil},
+		{"antigravity/gemini-4-neon-medium", "gemini-4-neon", 3.1, 3.00, 15.00, 0.15, nil},
+		{"antigravity/gemini-flash-worker-agy", "gemini-4-hydrogen", 1.6, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-helium-high", "gemini-helium", 1.7, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-helium-medium", "gemini-helium", 1.7, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-helium-tiered-xhigh", "gemini-helium", 1.7, 1.50, 7.50, 0.075, nil},
+		{"antigravity/gemini-pro-orchestrator", "gemini-4-carbon", 4.2, 4.00, 20.00, 0.20, nil},
+		{"antigravity/gemini-pro-orchestrator-neon", "gemini-4-neon", 3.1, 3.00, 15.00, 0.15, nil},
+	}
+
+	catResolver := NewResolver(catalog, nil)
+	builtinResolver := NewResolver(nil, nil)
+
+	for _, tc := range models {
+		got, ok := catResolver.Lookup(tc.query)
+		if !ok {
+			t.Errorf("catalog Lookup(%q): got ok=false, want %q", tc.query, tc.wantModel)
+			continue
+		}
+		if got.Model != tc.wantModel || got.Input != tc.wantCatIn || got.Source != core.PriceSourceCatalog {
+			t.Errorf("catalog Lookup(%q): got (%q, in=%v, source=%q), want (%q, in=%v, %q)",
+				tc.query, got.Model, got.Input, got.Source, tc.wantModel, tc.wantCatIn, core.PriceSourceCatalog)
+		}
+
+		bgot, ok := builtinResolver.Lookup(tc.query)
+		if !ok {
+			t.Errorf("builtin Lookup(%q): got ok=false, want %q", tc.query, tc.wantModel)
+			continue
+		}
+		if bgot.Model != tc.wantModel || bgot.Input != tc.wantBuilt || bgot.Output != tc.wantOut || bgot.Source != core.PriceSourceBuiltin {
+			t.Errorf("builtin Lookup(%q): got (%q, %v/%v, source=%q), want (%q, %v/%v, %q)",
+				tc.query, bgot.Model, bgot.Input, bgot.Output, bgot.Source, tc.wantModel, tc.wantBuilt, tc.wantOut, core.PriceSourceBuiltin)
+		}
+		if bgot.CacheRead == nil || *bgot.CacheRead != tc.wantCR {
+			t.Errorf("builtin Lookup(%q): CacheRead=%v, want %v", tc.query, bgot.CacheRead, tc.wantCR)
+		}
+		if tc.wantCW != nil {
+			if bgot.CacheWrite == nil || *bgot.CacheWrite != *tc.wantCW {
+				t.Errorf("builtin Lookup(%q): CacheWrite=%v, want %v", tc.query, bgot.CacheWrite, *tc.wantCW)
+			}
+		} else if bgot.CacheWrite != nil {
+			t.Errorf("builtin Lookup(%q): CacheWrite=%v, want nil", tc.query, *bgot.CacheWrite)
+		}
+	}
+
+	// antigravity/unknown must stay unpriced in both resolvers.
+	if got, ok := catResolver.Lookup("antigravity/unknown"); ok {
+		t.Errorf("catalog Lookup(antigravity/unknown): got %+v, want unpriced", got)
+	}
+	if got, ok := builtinResolver.Lookup("antigravity/unknown"); ok {
+		t.Errorf("builtin Lookup(antigravity/unknown): got %+v, want unpriced", got)
+	}
+
+	// Exact match beats effort suffix stripping.
+	if got, ok := catResolver.Lookup("qwen-max"); !ok || got.Model != "qwen-max" || got.Input != 2.0 {
+		t.Errorf("Lookup(qwen-max): got (%+v, ok=%v), want qwen-max @ 2.0", got, ok)
+	}
+
+	// Admin override on an alias takes precedence over the canonical alias target.
+	overrideResolver := NewResolver(catalog, overrides)
+	if got, ok := overrideResolver.Lookup("antigravity/gemini-pro-orchestrator"); !ok || got.Input != 9.99 || got.Source != core.PriceSourceOverride {
+		t.Errorf("override Lookup(antigravity/gemini-pro-orchestrator): got (%+v, ok=%v), want override @ 9.99", got, ok)
+	}
+
+	// Compound date + effort suffix resolves.
+	if got, ok := catResolver.Lookup("anthropic/claude-opus-5-5-20260922-high"); !ok || got.Model != "claude-opus-5-5" || got.Input != 4.1 {
+		t.Errorf("Lookup(anthropic/claude-opus-5-5-20260922-high): got (%+v, ok=%v), want claude-opus-5-5 @ 4.1", got, ok)
+	}
+}
+
 func TestResolverEstimate(t *testing.T) {
 	r := NewResolver([]core.ModelPrice{
 		{

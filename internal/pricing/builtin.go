@@ -23,6 +23,12 @@ func cw(v float64) *float64 { return &v }
 // Curated USD-per-1M-token fallback prices for flagship models across major labs.
 var builtinEntries = []builtinEntry{
 	// Anthropic
+	{model: "claude-opus-5-6", input: 4.00, output: 20.00, cacheRead: cr(0.20), cacheWrite: cw(5.00)},
+	{model: "claude-opus-5-5", input: 4.00, output: 20.00, cacheRead: cr(0.20), cacheWrite: cw(5.00)},
+	{model: "claude-opus-5", input: 5.00, output: 25.00, cacheRead: cr(0.50), cacheWrite: cw(6.25)},
+	{model: "claude-sonnet-5-6", input: 2.00, output: 10.00, cacheRead: cr(0.10), cacheWrite: cw(2.50)},
+	{model: "claude-sonnet-5-5", input: 2.00, output: 10.00, cacheRead: cr(0.10), cacheWrite: cw(2.50)},
+	{model: "claude-haiku-5-5", input: 0.10, output: 0.50, cacheRead: cr(0.01), cacheWrite: cw(0.125)},
 	{model: "claude-opus-4-6", input: 5.00, output: 25.00, cacheRead: cr(0.50), cacheWrite: cw(6.25)},
 	{model: "claude-opus-4-5", input: 5.00, output: 25.00, cacheRead: cr(0.50), cacheWrite: cw(6.25)},
 	{model: "claude-opus-4-1", input: 15.00, output: 75.00, cacheRead: cr(1.50), cacheWrite: cw(18.75)},
@@ -56,6 +62,12 @@ var builtinEntries = []builtinEntry{
 	{model: "codex-mini-latest", input: 1.50, output: 6.00, cacheRead: cr(0.375)},
 
 	// Google
+	{model: "gemini-4-carbon", input: 4.00, output: 20.00, cacheRead: cr(0.20)},
+	{model: "gemini-4-argon", input: 4.00, output: 20.00, cacheRead: cr(0.20)},
+	{model: "gemini-4-neon", input: 3.00, output: 15.00, cacheRead: cr(0.15)},
+	{model: "gemini-helium", input: 1.50, output: 7.50, cacheRead: cr(0.075)},
+	{model: "gemini-4-hydrogen", input: 1.50, output: 7.50, cacheRead: cr(0.075)},
+	{model: "gemini-3.8-flash", input: 0.75, output: 3.75, cacheRead: cr(0.075)},
 	{model: "gemini-2.5-pro", input: 1.25, output: 10.00, cacheRead: cr(0.31)},
 	{model: "gemini-2.5-flash", input: 0.30, output: 2.50, cacheRead: cr(0.075)},
 	{model: "gemini-2.5-flash-lite", input: 0.10, output: 0.40, cacheRead: cr(0.025)},
